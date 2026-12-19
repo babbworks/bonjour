@@ -80,12 +80,13 @@ def _save(state, config):
 def post(config, path, body, transport=None):
     if transport is not None:
         return transport(path, body)
+    token = os.environ.get("BONJOUR_PROVIDER_TOKEN") or config.get(
+        "provider_token")
     req = urllib.request.Request(
         config["provider_url"].rstrip("/") + path,
         data=json.dumps(body).encode(),
         headers={"Content-Type": "application/json",
-                 **({"X-Stream-Token": config["provider_token"]}
-                    if config.get("provider_token") else {})},
+                 **({"X-Stream-Token": token} if token else {})},
         method="POST")
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
@@ -117,8 +118,17 @@ def _sign(config, seed, agent, env):
     return env
 
 
+def _intent(state, record):
+    root = pathlib.Path(state).expanduser()
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / "intents.jsonl"
+    with path.open("a") as f:
+        f.write(json.dumps(record) + "\n")
+    return path
+
+
 def _capture(config, seed, agent, service, text, topic, sensitivity,
-             transport):
+             transport, state="~/.bonjour"):
     if topic not in TOPICS:
         raise BonjourError(f"undeclared topic {topic!r}")
     if sensitivity not in SENSITIVITIES:
@@ -146,8 +156,21 @@ def _capture(config, seed, agent, service, text, topic, sensitivity,
     env = _sign(config, seed, agent, _envelope(
         config, agent, board, service, f"bridge/{service}-capture/1",
         facets, act, key))
-    receipt = post(config, "/api/writer/submit", {"envelope": env},
-                   transport)
+    _intent(state, {"request_key": key, "board": board,
+                    "service": service, "status": "prepared",
+                    "at": int(time.time())})
+    try:
+        receipt = post(config, "/api/writer/submit",
+                       {"envelope": env}, transport)
+    except BonjourError:
+        _intent(state, {"request_key": key, "board": board,
+                        "status": "unknown",
+                        "at": int(time.time())})
+        raise
+    _intent(state, {"request_key": key, "board": board,
+                    "status": receipt.get("status"),
+                    "act_digest": receipt.get("act_digest"),
+                    "at": int(time.time())})
     result = {"status": receipt.get("status"), "board": board,
               "request_key": key, "capture": receipt, "facets": []}
     if receipt.get("status") != "accepted":
@@ -207,6 +230,24 @@ def main(argv=None, transport=None):
         svc.add_argument("--digest")
         svc.add_argument("--search")
     sub.add_parser("status")
+    connect = sub.add_parser("connect")
+    connect.add_argument("name", nargs="?", default="babb")
+    connect.add_argument("--provider-url",
+                         default="http://127.0.0.1:8765")
+    connect.add_argument("--board", default="babb-work")
+    connect.add_argument("--operator", default="morgen")
+    sub.add_parser("doctor")
+    receipt_p = sub.add_parser("receipt")
+    receipt_p.add_argument("request_key")
+    conns = sub.add_parser("connections")
+    conns.add_argument("action", choices=["list", "use"])
+    conns.add_argument("name", nargs="?")
+    board_p = sub.add_parser("board")
+    board_p.add_argument("action", choices=["init", "status"])
+    board_p.add_argument("name", nargs="?")
+    log_p = sub.add_parser("log")
+    log_p.add_argument("action", choices=["create", "status", "verify"])
+    log_p.add_argument("name", nargs="?")
     args = parser.parse_args(argv)
     try:
         if args.command == "init":
@@ -245,13 +286,91 @@ def main(argv=None, transport=None):
             elif args.command == "registry":
                 result = post(config, f"/api/registry/{args.action}",
                               {"id": args.id or ""}, transport)
+            elif args.command == "connect":
+                config.setdefault("connections", {})[args.name] = {
+                    "provider_url": args.provider_url,
+                    "board": args.board, "operator": args.operator}
+                config.update({
+                    "connection": args.name,
+                    "provider_url": args.provider_url,
+                    "operator": args.operator,
+                    "scope_pin": {"board": args.board,
+                                  "service": "questions"}})
+                _save(args.state, config)
+                result = {"connection": args.name,
+                          "provider_url": args.provider_url,
+                          "board": args.board,
+                          "operator": args.operator,
+                          "token_source": "BONJOUR_PROVIDER_TOKEN env"
+                          if os.environ.get("BONJOUR_PROVIDER_TOKEN")
+                          else "config or none",
+                          "next": "bonjour doctor"}
+            elif args.command == "doctor":
+                checks = {}
+                checks["identity"] = {
+                    "operator": config["operator"],
+                    "public_key": bi.public_key_hex(seed),
+                    "trusted_key_env": "STREAM_BONJOUR_TRUSTED_KEYS="
+                    f"{config['operator']}={bi.public_key_hex(seed)}"}
+                checks["connection"] = {
+                    "name": config.get("connection", "default"),
+                    "provider_url": config["provider_url"],
+                    "board": board,
+                    "token_present": bool(
+                        os.environ.get("BONJOUR_PROVIDER_TOKEN")
+                        or config.get("provider_token"))}
+                try:
+                    checks["registry_verify"] = post(
+                        config, "/api/registry/verify", {}, transport)
+                    checks["board_status"] = post(
+                        config, "/api/writer/status",
+                        {"board": board}, transport)
+                    checks["provider_reachable"] = True
+                except BonjourError as exc:
+                    checks["provider_reachable"] = False
+                    checks["provider_error"] = str(exc)
+                result = checks
+            elif args.command == "receipt":
+                result = post(config, "/api/writer/receipt",
+                              {"board": board,
+                               "request_key": args.request_key},
+                              transport)
+            elif args.command == "connections":
+                if args.action == "use":
+                    saved = (config.get("connections") or {}).get(
+                        args.name or "")
+                    if not saved:
+                        raise BonjourError(
+                            f"unknown connection {args.name!r}")
+                    config.update({
+                        "connection": args.name,
+                        "provider_url": saved["provider_url"],
+                        "operator": saved["operator"],
+                        "scope_pin": {"board": saved["board"],
+                                      "service": "questions"}})
+                    _save(args.state, config)
+                result = {"active": config.get("connection"),
+                          "connections": config.get("connections", {})}
+            elif args.command in ("board", "log"):
+                name = args.name or board
+                if args.action in ("init", "create"):
+                    result = post(config, "/api/writer/provision",
+                                  {"board": name,
+                                   "owner": config["operator"]},
+                                  transport)
+                    result = {"board": name, "log": "created-or-existing",
+                              **result}
+                else:
+                    result = post(config, "/api/writer/status",
+                                  {"board": name}, transport)
             elif args.command == "status":
                 result = post(config, "/api/writer/status",
                               {"board": board}, transport)
             elif args.action == "capture":
                 result = _capture(config, seed, args.agent, args.command,
                                   " ".join(args.text), args.topic,
-                                  args.sensitivity, transport)
+                                  args.sensitivity, transport,
+                                  args.state)
             elif args.action == "list":
                 result = post(config, f"/api/{args.command}/list",
                               {"board": board,
