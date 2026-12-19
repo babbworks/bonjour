@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bonjour"
+version = "0.1.0"
+description = "Standalone command-line front door: identity, stance, scope pin, signed provider invocation"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+bonjour = "bonjour.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
