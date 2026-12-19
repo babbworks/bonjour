@@ -9,16 +9,22 @@ not hard-coded Babb assumptions (defaults are first configuration).
 from __future__ import annotations
 
 import argparse
+import getpass
+import hashlib
 import json
 import os
 import pathlib
 import secrets
+import shlex
+import subprocess
 import sys
 import time
 import urllib.request
 import uuid
 
 from . import identity as bi
+from . import services as services_mod
+from . import keystore
 
 TOPICS = {
     "stream", "bonjour", "assemble", "genero", "reader", "writer",
@@ -80,6 +86,26 @@ def _save(state, config):
 def post(config, path, body, transport=None):
     if transport is not None:
         return transport(path, body)
+    if config.get("provider_kind") == "subprocess":
+        command = config.get("provider_command")
+        if not command:
+            raise BonjourError("subprocess provider needs "
+                               "--provider-command")
+        try:
+            proc = subprocess.run(
+                shlex.split(command),
+                input=json.dumps({"path": path, "body": body}),
+                capture_output=True, text=True, timeout=60)
+        except Exception as exc:
+            raise BonjourError(f"provider subprocess failed: {exc}")
+        if proc.returncode != 0:
+            raise BonjourError(
+                f"provider subprocess exit {proc.returncode}: "
+                f"{proc.stderr.strip()[:300]}")
+        try:
+            return json.loads(proc.stdout)
+        except ValueError:
+            raise BonjourError("provider subprocess returned non-JSON")
     token = os.environ.get("BONJOUR_PROVIDER_TOKEN") or config.get(
         "provider_token")
     req = urllib.request.Request(
@@ -236,6 +262,9 @@ def main(argv=None, transport=None):
                          default="http://127.0.0.1:8765")
     connect.add_argument("--board", default="babb-work")
     connect.add_argument("--operator", default="morgen")
+    connect.add_argument("--provider-kind",
+                         choices=["http", "subprocess"], default="http")
+    connect.add_argument("--provider-command")
     sub.add_parser("doctor")
     receipt_p = sub.add_parser("receipt")
     receipt_p.add_argument("request_key")
@@ -248,6 +277,24 @@ def main(argv=None, transport=None):
     log_p = sub.add_parser("log")
     log_p.add_argument("action", choices=["create", "status", "verify"])
     log_p.add_argument("name", nargs="?")
+    services_p = sub.add_parser("services")
+    services_p.add_argument("action", choices=["list", "describe"])
+    services_p.add_argument("id", nargs="?")
+    frame_p = sub.add_parser("frame")
+    frame_p.add_argument("action", choices=["plan"])
+    frame_p.add_argument("file")
+    key_p = sub.add_parser("key")
+    key_p.add_argument("action", choices=["protect", "rotate",
+                                           "revoke", "status"])
+    delegate_p = sub.add_parser("delegate")
+    delegate_p.add_argument("action", choices=["issue", "verify"])
+    delegate_p.add_argument("agent", nargs="?")
+    delegate_p.add_argument("--board")
+    delegate_p.add_argument("--hours", type=int, default=8)
+    delegate_p.add_argument("--token")
+    manifest_p = sub.add_parser("manifest")
+    manifest_p.add_argument("action", choices=["sign", "verify"])
+    manifest_p.add_argument("file", nargs="?")
     args = parser.parse_args(argv)
     try:
         if args.command == "init":
@@ -289,10 +336,14 @@ def main(argv=None, transport=None):
             elif args.command == "connect":
                 config.setdefault("connections", {})[args.name] = {
                     "provider_url": args.provider_url,
-                    "board": args.board, "operator": args.operator}
+                    "board": args.board, "operator": args.operator,
+                    "provider_kind": args.provider_kind,
+                    "provider_command": args.provider_command}
                 config.update({
                     "connection": args.name,
                     "provider_url": args.provider_url,
+                    "provider_kind": args.provider_kind,
+                    "provider_command": args.provider_command,
                     "operator": args.operator,
                     "scope_pin": {"board": args.board,
                                   "service": "questions"}})
@@ -363,6 +414,105 @@ def main(argv=None, transport=None):
                 else:
                     result = post(config, "/api/writer/status",
                                   {"board": name}, transport)
+            elif args.command == "services":
+                if args.action == "list":
+                    result = {"authority": "none",
+                              "services": services_mod.declarations()}
+                else:
+                    decl = services_mod.describe(args.id or "")
+                    if decl is None:
+                        raise BonjourError(
+                            f"unknown service {args.id!r}")
+                    result = decl
+            elif args.command == "frame":
+                frame = json.loads(pathlib.Path(args.file).read_text())
+                members = frame.get("members")
+                if not isinstance(members, list) or not members:
+                    raise BonjourError(
+                        "frame needs non-empty members list")
+                result = {"frame": "bonjour.frame/v1",
+                          "atomic": bool(frame.get("atomic", False)),
+                          "members": len(members),
+                          "outcome_rule": "partial honest per-act; "
+                          "atomic only when declared",
+                          "expands_to": "separate acts before "
+                          "judgement/digest/replay"}
+            elif args.command == "key":
+                root, _, key_path = _paths(args.state)
+                if args.action == "status":
+                    result = {"public_key": bi.public_key_hex(seed),
+                              "revoked": (root / "revoked.json").exists(),
+                              "encrypted_copy": (root / "operator.key.enc").exists()}
+                elif args.action == "protect":
+                    passphrase = os.environ.get(
+                        "BONJOUR_KEY_PASSPHRASE") or getpass.getpass(
+                            "Key passphrase: ")
+                    keystore.save_encrypted(
+                        root / "operator.key.enc", seed, passphrase)
+                    result = {"protected": True,
+                              "note": "plaintext key retained until "
+                              "operator removes it"}
+                elif args.action == "rotate":
+                    old = bi.public_key_hex(seed)
+                    new_seed = secrets.token_bytes(32)
+                    fd = os.open(key_path, os.O_WRONLY | os.O_TRUNC,
+                                 0o600)
+                    with os.fdopen(fd, "wb") as f:
+                        f.write(new_seed)
+                    result = {"rotated": True, "old_public_key": old,
+                              "new_public_key": bi.public_key_hex(new_seed),
+                              "next": "update provider trusted keys"}
+                else:
+                    (root / "revoked.json").write_text(json.dumps({
+                        "public_key": bi.public_key_hex(seed),
+                        "revoked_at": int(time.time())}))
+                    result = {"revoked": True,
+                              "note": "local revocation; remove from "
+                              "provider trusted keys"}
+            elif args.command == "delegate":
+                if args.action == "issue":
+                    if args.agent not in bi.AGENTS:
+                        raise BonjourError("unknown agent")
+                    now = int(time.time())
+                    token = {"format": "bonjour-delegation/v1",
+                             "operator": config["operator"],
+                             "agent": args.agent,
+                             "board": args.board or board,
+                             "issued_at": now,
+                             "expires_at": now + args.hours * 3600,
+                             "authority": "none; board grants govern"}
+                    canonical = json.dumps(token, sort_keys=True,
+                                           separators=(",", ":")).encode()
+                    token["signature"] = bi.sign(seed, canonical).hex()
+                    token["public_key"] = bi.public_key_hex(seed)
+                    result = token
+                else:
+                    token = json.loads(args.token or "{}")
+                    signature = token.pop("signature", "")
+                    public = token.pop("public_key", "")
+                    canonical = json.dumps(token, sort_keys=True,
+                                           separators=(",", ":")).encode()
+                    ok = bi.verify(bytes.fromhex(public), canonical,
+                                   bytes.fromhex(signature)) if public else False
+                    result = {"valid": bool(ok and token.get(
+                        "expires_at", 0) > int(time.time())),
+                        "token": token}
+            elif args.command == "manifest":
+                decls = services_mod.declarations()
+                canonical = json.dumps(decls, sort_keys=True,
+                                       separators=(",", ":")).encode()
+                digest = "sha256:" + hashlib.sha256(canonical).hexdigest()
+                if args.action == "sign":
+                    result = {"manifest": "bonjour-registry/v1",
+                              "digest": digest,
+                              "signature": bi.sign(seed, canonical).hex(),
+                              "public_key": bi.public_key_hex(seed)}
+                else:
+                    record = json.loads(pathlib.Path(args.file).read_text())
+                    ok = (record.get("digest") == digest and bi.verify(
+                        bytes.fromhex(record["public_key"]), canonical,
+                        bytes.fromhex(record["signature"])))
+                    result = {"valid": bool(ok), "digest": digest}
             elif args.command == "status":
                 result = post(config, "/api/writer/status",
                               {"board": board}, transport)
