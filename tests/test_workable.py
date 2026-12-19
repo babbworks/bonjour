@@ -70,7 +70,8 @@ class CLITests(unittest.TestCase):
             cmd = [sys.executable, '-m', 'bonjour.cli', '--state', str(Path(d) / 'state')]
             def run(*args):
                 return subprocess.run(cmd + list(args), text=True, capture_output=True)
-            self.assertEqual(run('init').returncode, 0)
+            self.assertEqual(run('init', '--operator', 'operator:example').returncode, 0)
+            self.assertNotEqual(run('session-start', '--operator', 'operator:other', '--stance', 'example').returncode, 0)
             self.assertEqual(run('session-start', '--operator', 'operator:example', '--stance', 'example', '--agent', 'muse').returncode, 0)
             who = run('whoami')
             self.assertEqual(who.returncode, 0)
