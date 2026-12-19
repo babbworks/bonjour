@@ -1,0 +1,16 @@
+{
+  "id": "assemble.describe",
+  "version": "0.1-lab",
+  "intent": "Describe a service operation; no provider is contacted in this lab.",
+  "input": {"schema": "operation reference"},
+  "output": {"schema": "operation description or unavailable"},
+  "scope": {"read": "provider-defined", "write": "none"},
+  "identities": {"caller": "unverified", "principal": "unresolved", "effect_owner": null},
+  "dependencies": [{"id": "assemble", "version": "unresolved", "status": "not_connected"}],
+  "records": {"read": "none", "bridge": "unmapped"},
+  "effect": {"classification": "read", "external_effect": "none"},
+  "retry_and_concurrency": {"policy": "not_implemented"},
+  "outcome": ["description", "unavailable"],
+  "data_handling": {"sensitivity": "unknown-deny", "redaction": "required before any external transmission"},
+  "conformance": {"status": "draft", "vectors": [], "gaps": ["provider not connected"]}
+}

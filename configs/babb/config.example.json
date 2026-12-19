@@ -1,0 +1,6 @@
+{
+  "primary_operator": "operator:morgen",
+  "stances": ["personal", "babb"],
+  "session_minutes": 30,
+  "initial_board": "shared-babb-board-unresolved"
+}

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "bonjour.invoke-envelope/v1",
+  "type": "object",
+  "required": ["schema_id", "request", "identity", "scope", "capability", "data", "sensitivity", "receipt"],
+  "properties": {
+    "schema_id": {"const": "bonjour.invoke-envelope/v1"},
+    "request": {"type": "object", "required": ["operation", "mode"], "properties": {"operation": {"type": "string"}, "mode": {"const": "dry_run"}}},
+    "identity": {"type": "object", "required": ["principal", "operator", "agent", "claimant", "recorder", "operator_stance", "scope_pin", "expires_at", "authentication", "authorization"]},
+    "scope": {"type": "object", "required": ["pin", "authority"]},
+    "capability": {"type": "object", "required": ["id", "version", "digest"], "properties": {"digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}},
+    "data": {"type": "object", "additionalProperties": false, "required": ["kernel_checked", "bridge_envelope", "provenance_policy"], "properties": {"kernel_checked": {"type": "object"}, "bridge_envelope": {"type": "object", "additionalProperties": false, "required": ["public_metadata", "restricted_references", "payload"], "properties": {"public_metadata": {"type": "object"}, "restricted_references": {"type": "array"}, "payload": {}}}, "provenance_policy": {"type": "object"}}},
+    "sensitivity": {"type": "object", "required": ["classification", "policy", "unknown"]},
+    "receipt": {"type": "object", "required": ["outcome", "steps", "record_outcome", "external_effect", "gaps"], "properties": {"outcome": {"enum": ["prepared", "partial", "refused", "unknown"]}, "steps": {"type": "array"}}}
+  }
+}

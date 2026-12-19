@@ -1,0 +1,14 @@
+{
+  "schema_id": "bonjour.registry/v1",
+  "schema_version": 1,
+  "entries": [
+    {
+      "id": "assemble.describe",
+      "version": "0.1-lab",
+      "file": "assemble-describe.json",
+      "digest": "sha256:3aff9432518508f03f30026abdb52fb8e282fe47eb266d53a408bc59fb128876",
+      "valid_until": "2030-01-01T00:00:00Z",
+      "status": "active"
+    }
+  ]
+}

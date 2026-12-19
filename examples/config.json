@@ -1,0 +1,5 @@
+{
+  "primary_operator": "operator:example",
+  "stances": ["personal", "organization"],
+  "session_minutes": 30
+}
