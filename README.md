@@ -28,3 +28,23 @@ token and `STREAM_BONJOUR_TRUSTED_KEYS=<operator>=<public key from
 bonjour init/doctor>`. Doctor reports identity, connection, token
 presence, registry verification and board status, or the exact
 provider error.
+
+## Dispatch / Returns / Review
+
+Against an Assemble provider (subprocess or HTTP):
+
+```sh
+bonjour dispatch assign claude --capture sha256:<digest> --request-key d1 [--declare-kinds]
+bonjour dispatch list [--status assigned]
+bonjour --agent claude returns submit "<text>" --dispatch sha256:<digest> --request-key r1
+bonjour returns list
+bonjour review accept|refuse "<reason>" --return sha256:<digest> --request-key v1
+bonjour review join "<reason>" --return sha256:<digest> --review sha256:<digest> --request-key j1
+```
+
+Explicit `--request-key` required (idempotency, never generated);
+ingress is the connection name; principal is `--agent` or operator.
+Writes run plan -> sign exact envelope -> call with identity, so the
+main act authenticates verified; facet acts stay label-only.
+Census: dispatch available, returns partial (long-text CAS),
+review partial (join single-return, list unmapped).
