@@ -60,3 +60,34 @@ class Standalone(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Hardening(unittest.TestCase):
+    def test_keystore_wrong_passphrase_fails(self):
+        from bonjour import keystore
+        record = keystore.encrypt_seed(b"x" * 32, "correct horse")
+        self.assertEqual(keystore.decrypt_seed(record, "correct horse"),
+                         b"x" * 32)
+        with self.assertRaises(ValueError):
+            keystore.decrypt_seed(record, "wrong")
+
+    def test_delegation_and_manifest(self):
+        state = tempfile.mkdtemp()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.main(["--state", state, "init"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.main(["--state", state, "delegate", "issue", "muse"])
+        token = json.loads(out.getvalue())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.main(["--state", state, "delegate", "verify",
+                      "--token", json.dumps(token)])
+        self.assertTrue(json.loads(out.getvalue())["valid"])
+        token["agent"] = "codex"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.main(["--state", state, "delegate", "verify",
+                      "--token", json.dumps(token)])
+        self.assertFalse(json.loads(out.getvalue())["valid"])
