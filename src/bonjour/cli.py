@@ -227,6 +227,51 @@ def _capture(config, seed, agent, service, text, topic, sensitivity,
     return result
 
 
+def _service_write(config, seed, agent, path, body, state):
+    """Plan -> sign exact envelope -> call with identity.
+
+    Assemble builds the main-act envelope, so a Bonjour claim can
+    only bind it after plan:true returns it. Facet acts stay
+    label-only (provider-side). Explicit request_key required by
+    caller; ingress is the connection name. Unknown outcomes are
+    recorded in intents and never auto-retried.
+    """
+    key = body["request_key"]
+    _intent(state, {"request_key": key, "board": body["board"],
+                    "service": path, "status": "prepared",
+                    "at": int(time.time())})
+    try:
+        planned = post(config, path, {**body, "plan": True}, _transport[0])
+        if planned.get("status") != "planned":
+            _intent(state, {"request_key": key, "board": body["board"],
+                            "status": planned.get("status"),
+                            "at": int(time.time())})
+            return planned
+        env = planned["envelope"]
+        now = int(time.time())
+        claim = bi.make_claim(
+            env, operator=config["operator"],
+            agent=agent if env.get("principal") == agent else None,
+            operator_stance=env["operator_stance"],
+            scope_pin=env["scope_pin"],
+            session_id=config["session_id"], issued_at=now,
+            expires_at=now + 1800, os_uid=os.getuid(),
+            secret_seed=seed)
+        result = post(config, path, {**body, "identity": claim},
+                      _transport[0])
+    except BonjourError:
+        _intent(state, {"request_key": key, "board": body["board"],
+                        "status": "unknown", "at": int(time.time())})
+        raise
+    _intent(state, {"request_key": key, "board": body["board"],
+                    "status": result.get("status"),
+                    "at": int(time.time())})
+    return result
+
+
+_transport = [None]
+
+
 def main(argv=None, transport=None):
     parser = argparse.ArgumentParser(prog="bonjour")
     parser.add_argument("--state", default="~/.bonjour")
@@ -255,6 +300,34 @@ def main(argv=None, transport=None):
         svc.add_argument("--sensitivity", default="private")
         svc.add_argument("--digest")
         svc.add_argument("--search")
+    dispatch_p = sub.add_parser("dispatch")
+    dispatch_p.add_argument("action", choices=["assign", "list"])
+    dispatch_p.add_argument("assignee", nargs="?")
+    dispatch_p.add_argument("--capture")
+    dispatch_p.add_argument("--request-key")
+    dispatch_p.add_argument("--topic")
+    dispatch_p.add_argument("--sensitivity", default="private")
+    dispatch_p.add_argument("--declare-kinds", action="store_true")
+    dispatch_p.add_argument("--digest")
+    dispatch_p.add_argument("--status")
+    returns_p = sub.add_parser("returns")
+    returns_p.add_argument("action", choices=["submit", "list"])
+    returns_p.add_argument("text", nargs="*")
+    returns_p.add_argument("--dispatch", dest="dispatch_digest")
+    returns_p.add_argument("--request-key")
+    returns_p.add_argument("--topic")
+    returns_p.add_argument("--sensitivity", default="private")
+    returns_p.add_argument("--digest")
+    returns_p.add_argument("--status")
+    review_p = sub.add_parser("review")
+    review_p.add_argument("action", choices=["accept", "refuse", "join"])
+    review_p.add_argument("reason", nargs="*")
+    review_p.add_argument("--return", dest="return_digest")
+    review_p.add_argument("--review", dest="review_digest")
+    review_p.add_argument("--request-key")
+    review_p.add_argument("--topic")
+    review_p.add_argument("--sensitivity", default="private")
+    review_p.add_argument("--declare-kinds", action="store_true")
     sub.add_parser("status")
     connect = sub.add_parser("connect")
     connect.add_argument("name", nargs="?", default="babb")
@@ -296,6 +369,7 @@ def main(argv=None, transport=None):
     manifest_p.add_argument("action", choices=["sign", "verify"])
     manifest_p.add_argument("file", nargs="?")
     args = parser.parse_args(argv)
+    _transport[0] = transport
     try:
         if args.command == "init":
             result = init(args.state, operator=args.operator,
@@ -513,6 +587,74 @@ def main(argv=None, transport=None):
                         bytes.fromhex(record["public_key"]), canonical,
                         bytes.fromhex(record["signature"])))
                     result = {"valid": bool(ok), "digest": digest}
+            elif args.command in ("dispatch", "returns", "review"):
+                ingress = config.get("connection", "default")
+                principal = args.agent or config["operator"]
+                if args.action == "list":
+                    body = {"board": board}
+                    for field, value in (
+                            ("digest", args.digest),
+                            ("status", args.status),
+                            ("topic", args.topic),
+                            ("agent", args.assignee
+                             if args.command == "dispatch" else args.agent),
+                            ("dispatch_digest",
+                             getattr(args, "dispatch_digest", None))):
+                        if value:
+                            body[field] = value
+                    result = post(config, f"/api/{args.command}/list",
+                                  body, transport)
+                else:
+                    if not args.request_key:
+                        raise BonjourError(
+                            "explicit --request-key required "
+                            "(idempotency; never generated)")
+                    body = {"board": board,
+                            "request_key": args.request_key,
+                            "ingress": ingress,
+                            "sensitivity": args.sensitivity}
+                    if args.topic:
+                        body["topic"] = args.topic
+                    if args.command == "dispatch":
+                        if args.assignee not in bi.AGENTS or not args.capture:
+                            raise BonjourError(
+                                "dispatch assign <claude|codex|muse> "
+                                "--capture sha256:<digest>")
+                        body.update({"capture_digest": args.capture,
+                                     "agent": args.assignee,
+                                     "principal": principal,
+                                     "declare_kinds": args.declare_kinds})
+                        path = "/api/dispatch/assign"
+                    elif args.command == "returns":
+                        if not args.agent or not args.dispatch_digest \
+                                or not args.text:
+                            raise BonjourError(
+                                "--agent <name> returns submit <text> "
+                                "--dispatch sha256:<digest>")
+                        body.update({
+                            "dispatch_digest": args.dispatch_digest,
+                            "agent": args.agent,
+                            "text": " ".join(args.text)})
+                        path = "/api/returns/submit"
+                    else:
+                        if not args.return_digest or not args.reason:
+                            raise BonjourError(
+                                "review accept|refuse|join <reason> "
+                                "--return sha256:<digest>")
+                        body.update({
+                            "return_digest": args.return_digest,
+                            "reason": " ".join(args.reason),
+                            "principal": principal,
+                            "declare_kinds": args.declare_kinds})
+                        if args.action == "join":
+                            if not args.review_digest:
+                                raise BonjourError(
+                                    "review join needs --review "
+                                    "sha256:<digest>")
+                            body["review_digest"] = args.review_digest
+                        path = f"/api/review/{args.action}"
+                    result = _service_write(
+                        config, seed, args.agent, path, body, args.state)
             elif args.command == "status":
                 result = post(config, "/api/writer/status",
                               {"board": board}, transport)
