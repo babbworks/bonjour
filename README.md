@@ -1,5 +1,7 @@
 # Bonjour registry and identity lab
 
+**Workable v1 status: incomplete; live operations disabled.** See the [v1 handoff](docs/workable-v1-handoff.md) for implemented pieces, security limitations and provider blockers. The `bonjour` package entry point is experimental; do not install or use it for real data.
+
 An offline, synthetic-only CLI skeleton and language-independent contract sketches. It does not authenticate, authorize, contact Assemble, write Stream, or execute an operation. Local JSON labels and the session file are editable and untrusted. Do not use this lab to protect real data or decisions.
 
 Requires Python 3.9+; no dependencies. From the repository root:

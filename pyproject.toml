@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bonjour-local-workbench"
+version = "0.2.0.dev0"
+description = "Bonjour local registry and identity workbench"
+requires-python = ">=3.10"
+dependencies = ["cryptography>=38"]
+
+[project.scripts]
+bonjour = "bonjour.cli:main"
+
+[tool.setuptools]
+packages = ["bonjour"]
