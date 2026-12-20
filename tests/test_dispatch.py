@@ -50,8 +50,10 @@ def plan_envelope(path, body, principal, service):
             "recorder": principal, "operator_stance": "operator",
             "scope_pin": {"board": body["board"], "service": service},
             "bridge": {"id": c["bridge"]},
-            "facets": {k: body[k] for k in ("sensitivity", "topic")
-                       if k in body}, "act": act}
+            "facets": {"topic": body.get("topic", c["topic_default"]),
+                       "service": c["service"],
+                       "sensitivity": body.get("sensitivity", "private")},
+            "act": act}
 
 
 class DispatchCommands(unittest.TestCase):
