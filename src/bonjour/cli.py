@@ -192,11 +192,13 @@ def _check_planned(config, agent, env, key, board):
         if env.get(field) != want:
             raise SigningRefused(f"refused before signing: planned "
                                  f"{field} does not match the request")
-    for field in ("principal", "recorder"):
-        if env.get(field) not in (operator, agent):
-            raise SigningRefused(f"refused before signing: planned "
-                                 f"{field} is neither operator nor "
-                                 "requesting agent")
+    expected = agent or operator
+    if env.get("principal") != expected:
+        raise SigningRefused("refused before signing: planned principal "
+                             "is not the requesting identity")
+    if env.get("recorder") not in (operator, expected):
+        raise SigningRefused("refused before signing: planned recorder "
+                             "is neither operator nor the principal")
     if (env.get("scope_pin") or {}).get("board") != board:
         raise SigningRefused("refused before signing: planned scope_pin "
                            "board does not match the request")
