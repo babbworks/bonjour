@@ -41,3 +41,34 @@ line). Provider unreachable → check URL/port and that it is running.
 Capture `unknown` → do not re-run; reconcile with
 `bonjour receipt <request-key>`. Board init refusing another owner's
 board → real conflict in the provider store; stop, do not force.
+
+## Signing seam: names, request keys, viewer envelope
+
+Census of signing/name surfaces (no new commands; library seam only):
+
+| Surface | Where | Rule |
+|---|---|---|
+| Envelope name positions (board, principal, recorder, operator_stance, scope_pin board/service, bridge id, facet names/values) | `cli._envelope` → `names.fold_envelope` | ASCII A-Z folded **before** signing; non-ASCII / outside grammar / `open` refused with `refused before signing`. Signed bytes are canonical, so case-twins sign identically. |
+| Claim operator, agent | `cli._sign`, `_service_write` | folded + grammar-checked locally |
+| Request key | `cli._fold_key` (capture, `_service_write`) | folded, ≤64, core segments joined by `:`; refused at proposal, before any intent is persisted, so the intent key equals the Writer namespace |
+| Viewer envelope | `viewer.sign_viewer_envelope` | owner as operator and principal; bridge `bridge/viewer-reveal/1` binds `{route, digest/receipt…}`; routes `cas-read`, `receipt-read`; 300 s lifetime |
+
+`names.py` mirrors the Writer's grammar as a local check with no Stream
+import; the Writer still re-checks and judges ownership. Signing grants
+no authority. Limits: the provider must have `STREAM_BONJOUR_TRUSTED_KEYS`
+configured with the operator key; the laptop witness of a live reveal
+is still owed. Tests: `python3 -m unittest tests.test_signing_seam`.
+
+### Plan contract (pre-sign)
+
+Provider-planned envelopes are signed only if they match
+`cli.PLAN_CONTRACT` (source: Assemble 18293f0 declarations and bridge
+docs): per-path bridge id, scope_pin service, act kind and src, plus
+act content equal to the request (cited digests, assignee, exact return
+text or its sha256 above 1,024 bytes, review reason). Anything else
+refuses `SigningRefused` and records `refused-unsigned`. The planned act and envelope must carry exactly the declared key set
+(no extra `src`/`for`/fields), `data.kernel == {}`, the declared
+coordinate/stratum, and facets limited to topic/service/sensitivity with
+sensitivity/topic equal to the request. Bridge and scope_pin must equal the declared objects exactly; `material`
+is allowed only as the sha256 of an over-limit return text. Not covered:
+facet envelopes (provider-side, label-only).

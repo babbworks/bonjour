@@ -25,6 +25,8 @@ import uuid
 from . import identity as bi
 from . import services as services_mod
 from . import keystore
+from . import names
+from . import viewer
 
 TOPICS = {
     "stream", "bonjour", "assemble", "genero", "reader", "writer",
@@ -43,6 +45,10 @@ SENSITIVITIES = {"private", "internal", "public"}
 
 class BonjourError(ValueError):
     pass
+
+
+class SigningRefused(BonjourError):
+    """Refused before signing: nothing was signed or sent."""
 
 
 def _paths(state):
@@ -130,18 +136,237 @@ def _envelope(config, agent, board, service, bridge, facets, act,
            "operator_stance": config["operator_stance"],
            "scope_pin": {"board": board, "service": service},
            "bridge": {"id": bridge}, "facets": facets, "act": act}
-    return env
+    try:
+        return names.fold_envelope(env)
+    except names.NameError_ as exc:
+        raise BonjourError(f"refused before signing: {exc}")
 
 
 def _sign(config, seed, agent, env):
     now = int(time.time())
+    try:
+        operator = names.fold_name(config["operator"], "operator")
+        agent = names.fold_name(agent, "agent") if agent else None
+    except names.NameError_ as exc:
+        raise BonjourError(f"refused before signing: {exc}")
     env["identity"] = bi.make_claim(
-        env, operator=config["operator"], agent=agent,
+        env, operator=operator, agent=agent,
         operator_stance=env["operator_stance"],
         scope_pin=env["scope_pin"], session_id=config["session_id"],
         issued_at=now, expires_at=now + 1800, os_uid=os.getuid(),
         secret_seed=seed)
     return env
+
+
+def _fold_key(key):
+    """Fold + grammar-check a request key at proposal, so the
+    persisted intent carries the exact key the Writer namespaces."""
+    try:
+        return names.fold_request_key(key)
+    except names.NameError_ as exc:
+        raise BonjourError(f"refused at proposal: {exc}")
+
+
+# Per-path plan contract. Source: babbworks/assemble @ 18293f0,
+# provider/registry/declarations.json (bridge ids), provider/service.py
+# build_act (act shape: s,o,k,m,cites bare,src,for) and
+# docs/bridges/{dispatch.assign,returns.submit,review.accept,
+# review.refuse,review.join}.md (role sources). A plan whose bridge id,
+# scope service, act kind or src is not listed for the path is refused.
+PLAN_CONTRACT = {
+    "/api/dispatch/assign": {"op": "dispatch.assign", "c": 124, "stratum": "reported",
+        "bridge": "bridge/dispatch-assign/1",
+                             "service": "dispatch", "k": "dispatch",
+                             "src": "assemble-dispatch"},
+    "/api/returns/submit": {"op": "returns.submit", "c": 74, "stratum": "reported",
+        "bridge": "bridge/returns-submit/1",
+                            "service": "returns", "k": "return",
+                            "src": "assemble-return"},
+    "/api/review/accept": {"op": "review.accept", "c": 42, "stratum": "enacted",
+        "bridge": "bridge/review-accept/1",
+                           "service": "review", "k": "review",
+                           "src": None},
+    "/api/review/refuse": {"op": "review.refuse", "c": 11, "stratum": "enacted",
+        "bridge": "bridge/review-refuse/1",
+                           "service": "review", "k": "review",
+                           "src": None},
+    "/api/review/join": {"op": "review.join", "c": 10, "stratum": "enacted",
+        "bridge": "bridge/review-join/1",
+                         "service": "review", "k": "join", "src": None},
+}
+ENVELOPE_KEYS = {"request_key", "board", "principal", "recorder",
+                 "operator_stance", "scope_pin", "bridge", "facets", "act"}
+ENVELOPE_OPTIONAL = {"identity", "material"}  # material: see _check_material
+ACT_KEYS = {"kind", "c", "phase", "stratum", "s", "o", "k", "m",
+            "cites", "data"}
+FACET_NAMES = {"topic", "service", "sensitivity"}
+RETURN_INLINE_MAX = 1024  # UTF-8 bytes; larger text is a CAS digest
+
+
+def _bare(digest):
+    return str(digest).removeprefix("sha256:")
+
+
+def _expected_cites(path, body):
+    if path == "/api/dispatch/assign":
+        return [_bare(body["capture_digest"])]
+    if path == "/api/returns/submit":
+        return [_bare(body["dispatch_digest"])]
+    if path == "/api/review/join":
+        return [_bare(body["return_digest"]), _bare(body["review_digest"])]
+    return [_bare(body["return_digest"])]
+
+
+def _check_act_content(path, body, env):
+    """The act must say what was requested: owner/agent roles, kind,
+    cited digests, assignee and the exact text (or its digest)."""
+    act = env.get("act")
+    if not isinstance(act, dict):
+        raise SigningRefused("refused before signing: plan has no act")
+    contract = PLAN_CONTRACT[path]
+    expected_keys = ACT_KEYS | ({"src"} if contract["src"] else set()) \
+        | ({"for"} if path == "/api/dispatch/assign" else set())
+    if set(act) != expected_keys:
+        raise SigningRefused("refused before signing: planned act keys "
+                             "are not exactly the path's declared set")
+    data = act.get("data") or {}
+    if (data.get("kernel") != {}
+            or data.get("bridge") != {"assemble": {
+                "operation": contract["op"],
+                "bridge": contract["bridge"]}}
+            or set(data) != {"kernel", "bridge", "provenance"}
+            or data.get("provenance") != {
+                "source": contract["src"] or "assemble-review"}):
+        raise SigningRefused("refused before signing: planned act data "
+                             "is not the path's declared form")
+    if (act.get("kind") != "act" or act.get("k") != contract["k"]
+            or act.get("c") != contract["c"]
+            or act.get("phase") != "instant"
+            or act.get("stratum") != contract["stratum"]):
+        raise SigningRefused("refused before signing: planned act "
+                             "kind/coordinate/stratum do not match the path")
+    if act.get("s") != env.get("principal") or act.get("o") != env.get("board"):
+        raise SigningRefused("refused before signing: planned act s/o "
+                             "do not match principal/board")
+    if act.get("src") != contract["src"]:  # None: src must be absent
+        raise SigningRefused("refused before signing: planned act src "
+                             "is not the path's declared source")
+    if act.get("cites") != _expected_cites(path, body):
+        raise SigningRefused("refused before signing: planned act cites "
+                             "do not match the requested digests")
+    m = act.get("m") or {}
+    if path == "/api/dispatch/assign":
+        if act.get("for") != body["agent"] or m != {"type": "void"}:
+            raise SigningRefused("refused before signing: planned "
+                                 "assignee/limit do not match the request")
+    elif path == "/api/returns/submit":
+        raw = body["text"].encode()
+        if len(raw) <= RETURN_INLINE_MAX:
+            ok = m == {"type": "text", "value": body["text"]}
+        else:
+            ok = m == {"type": "digest", "value":
+                       "sha256:" + hashlib.sha256(raw).hexdigest()}
+        if not ok:
+            raise SigningRefused("refused before signing: planned return "
+                                 "text/digest does not match the request")
+    elif m != {"type": "text", "value": body["reason"]}:
+        raise SigningRefused("refused before signing: planned review "
+                             "reason does not match the request")
+
+
+def _check_facets(facets, body, service):
+    """Planned facets must restate the request exactly: only known
+    names, requested sensitivity/topic present and equal, service
+    (when stated) equal to the path's service."""
+    if not isinstance(facets, dict) or not set(facets) <= FACET_NAMES:
+        raise SigningRefused("refused before signing: planned facets "
+                             "carry an unknown facet name")
+    for name in ("sensitivity", "topic"):
+        if facets.get(name) != body.get(name):
+            raise SigningRefused(f"refused before signing: planned "
+                                 f"facet {name} does not match the request")
+    if facets.get("service", service) != service:
+        raise SigningRefused("refused before signing: planned facet "
+                             "service does not match the path")
+
+
+def _check_material(path, body, env):
+    """Material is allowed only for a returns/submit over the inline
+    limit, and must be exactly the sha256 of the requested text."""
+    material = env.get("material")
+    if material is None:
+        return
+    raw = body.get("text", "").encode() if path == "/api/returns/submit" \
+        else None
+    if raw is None or len(raw) <= RETURN_INLINE_MAX:
+        raise SigningRefused("refused before signing: planned envelope "
+                             "carries unexpected material")
+    digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+    if not (isinstance(material, list) and len(material) == 1
+            and isinstance(material[0], dict)
+            and material[0].get("digest") == digest):
+        raise SigningRefused("refused before signing: planned material "
+                             "is not the digest of the requested text")
+
+
+def _check_planned(config, agent, env, key, board, path=None, body=None):
+    """Refuse to sign a provider-planned envelope that is not the one
+    we asked for: non-canonical names, a different request key /
+    board / principal / recorder / stance, or a viewer-reveal bridge
+    (a plan must never become a reveal credential)."""
+    if not isinstance(env, dict):
+        raise SigningRefused("refused before signing: plan is not an envelope")
+    try:
+        canonical = names.fold_envelope(env) == env
+    except names.NameError_:
+        canonical = False
+    if not canonical:
+        raise SigningRefused("refused before signing: planned envelope "
+                           "is not in canonical folded form")
+    operator = names.fold_name(config["operator"], "operator")
+    # The provider derives its own namespaced request key
+    # (e.g. op:default:<key>:act); ours must be a whole segment of it.
+    if key not in str(env.get("request_key")).split(":"):
+        raise SigningRefused("refused before signing: planned "
+                             "request_key does not carry the request key")
+    for field, want in (("board", board),
+                        ("operator_stance", config["operator_stance"])):
+        if env.get(field) != want:
+            raise SigningRefused(f"refused before signing: planned "
+                                 f"{field} does not match the request")
+    expected = agent or operator
+    if env.get("principal") != expected:
+        raise SigningRefused("refused before signing: planned principal "
+                             "is not the requesting identity")
+    if env.get("recorder") not in (operator, expected):
+        raise SigningRefused("refused before signing: planned recorder "
+                             "is neither operator nor the principal")
+    if (env.get("scope_pin") or {}).get("board") != board:
+        raise SigningRefused("refused before signing: planned scope_pin "
+                           "board does not match the request")
+    if not (ENVELOPE_KEYS <= set(env)
+            <= ENVELOPE_KEYS | ENVELOPE_OPTIONAL):
+        raise SigningRefused("refused before signing: planned envelope "
+                             "keys are not the declared set")
+    contract = PLAN_CONTRACT.get(path)
+    if contract is None:
+        raise SigningRefused(f"refused before signing: no plan contract "
+                             f"for {path!r}")
+    if env.get("bridge") != {"id": contract["bridge"]}:
+        raise SigningRefused("refused before signing: planned bridge is "
+                             "not exactly the path's declared bridge")
+    if env.get("scope_pin") != {"board": board,
+                                "service": contract["service"]}:
+        raise SigningRefused("refused before signing: planned scope_pin "
+                             "is not exactly {board, path service}")
+    _check_facets(env.get("facets"), body, contract["service"])
+    _check_material(path, body, env)
+    if (env.get("bridge") or {}).get("id") == viewer.REVEAL_BRIDGE_ID \
+            or "reveal" in (((env.get("act") or {}).get("data") or {})
+                            .get("bridge") or {}):
+        raise SigningRefused("refused before signing: plans may not carry "
+                           "a viewer-reveal binding")
+    _check_act_content(path, body, env)
 
 
 def _intent(state, record):
@@ -164,7 +389,7 @@ def _capture(config, seed, agent, service, text, topic, sensitivity,
     board = (config.get("scope_pin") or {}).get("board", "babb-work")
     principal = agent or config["operator"]
     owner = config["operator"]
-    key = f"{service}-{uuid.uuid4().hex}"
+    key = _fold_key(f"{service}-{uuid.uuid4().hex}")
     facets = {"topic": topic, "service": service,
               "sensitivity": sensitivity}
     bridge_key = "question" if service == "questions" else "note"
@@ -236,7 +461,12 @@ def _service_write(config, seed, agent, path, body, state):
     caller; ingress is the connection name. Unknown outcomes are
     recorded in intents and never auto-retried.
     """
-    key = body["request_key"]
+    key = _fold_key(body["request_key"])
+    try:
+        board = names.fold_name(body["board"], "board")
+    except names.NameError_ as exc:
+        raise BonjourError(f"refused at proposal: {exc}")
+    body = {**body, "request_key": key, "board": board}
     _intent(state, {"request_key": key, "board": body["board"],
                     "service": path, "status": "prepared",
                     "at": int(time.time())})
@@ -248,9 +478,10 @@ def _service_write(config, seed, agent, path, body, state):
                             "at": int(time.time())})
             return planned
         env = planned["envelope"]
+        _check_planned(config, agent, env, key, board, path, body)
         now = int(time.time())
         claim = bi.make_claim(
-            env, operator=config["operator"],
+            env, operator=names.fold_name(config["operator"], "operator"),
             agent=agent if env.get("principal") == agent else None,
             operator_stance=env["operator_stance"],
             scope_pin=env["scope_pin"],
@@ -259,6 +490,11 @@ def _service_write(config, seed, agent, path, body, state):
             secret_seed=seed)
         result = post(config, path, {**body, "identity": claim},
                       _transport[0])
+    except SigningRefused:
+        _intent(state, {"request_key": key, "board": body["board"],
+                        "status": "refused-unsigned",
+                        "at": int(time.time())})
+        raise
     except BonjourError:
         _intent(state, {"request_key": key, "board": body["board"],
                         "status": "unknown", "at": int(time.time())})

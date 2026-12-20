@@ -23,6 +23,37 @@ def run(state, argv, transport=None):
     return code, json.loads(out.getvalue())
 
 
+def plan_envelope(path, body, principal, service):
+    """Contract-shaped plan (assemble @ 18293f0 build_act)."""
+    bare = lambda d: d.removeprefix("sha256:")
+    c = cli.PLAN_CONTRACT[path]
+    act = {"kind": "act", "c": c["c"], "phase": "instant",
+           "stratum": c["stratum"], "s": principal, "o": body["board"],
+           "k": c["k"], "data": {"kernel": {}, "bridge": {"assemble": {
+               "operation": c["op"], "bridge": c["bridge"]}},
+               "provenance": {"source": c["src"] or "assemble-review"}}}
+    if c["src"]:
+        act["src"] = c["src"]
+    if path.endswith("assign"):
+        act.update(m={"type": "void"}, cites=[bare(body["capture_digest"])],
+                   **{"for": body["agent"]})
+    elif path.endswith("submit"):
+        act.update(m={"type": "text", "value": body["text"]},
+                   cites=[bare(body["dispatch_digest"])])
+    else:
+        cites = [bare(body["return_digest"])]
+        if path.endswith("join"):
+            cites.append(bare(body["review_digest"]))
+        act.update(m={"type": "text", "value": body["reason"]}, cites=cites)
+    return {"request_key": f"op:default:{body['request_key']}:act",
+            "board": body["board"], "principal": principal,
+            "recorder": principal, "operator_stance": "operator",
+            "scope_pin": {"board": body["board"], "service": service},
+            "bridge": {"id": c["bridge"]},
+            "facets": {k: body[k] for k in ("sensitivity", "topic")
+                       if k in body}, "act": act}
+
+
 class DispatchCommands(unittest.TestCase):
     def setUp(self):
         self.state = tempfile.mkdtemp()
@@ -34,28 +65,14 @@ class DispatchCommands(unittest.TestCase):
             if body.get("plan"):
                 principal = body.get("principal") or body.get("agent")
                 service = path.split("/")[2]
-                return {"status": "planned", "envelope": {
-                    "request_key": f"op:default:{body['request_key']}:act",
-                    "board": body["board"], "principal": principal,
-                    "recorder": principal,
-                    "operator_stance": "operator",
-                    "scope_pin": {"board": body["board"],
-                                  "service": service},
-                    "bridge": {"id": "bridge/test/1"}, "facets": {},
-                    "act": {"kind": "act", "c": 124}}}
-            env = {"principal": body.get("principal") or body["agent"],
-                   "recorder": body.get("principal") or body["agent"],
-                   "identity": body["identity"],
-                   "request_key": "x", "board": body["board"],
-                   "operator_stance": "operator",
-                   "scope_pin": {"board": body["board"],
-                                 "service": path.split("/")[2]},
-                   "bridge": {"id": "bridge/test/1"}, "facets": {},
-                   "act": {"kind": "act", "c": 124}}
-            # rebuild exact planned envelope for claim verification
+                return {"status": "planned",
+                        "envelope": plan_envelope(path, body, principal,
+                                                  service)}
             planned = self.seen[-2][1]
-            env["request_key"] = (
-                f"op:default:{planned['request_key']}:act")
+            principal = planned.get("principal") or planned.get("agent")
+            env = plan_envelope(path, planned, principal,
+                                path.split("/")[2])
+            env["identity"] = body["identity"]
             verdict = bi.verify_claim(
                 env, {self.init["operator"]: self.init["public_key"]},
                 int(time.time()))
