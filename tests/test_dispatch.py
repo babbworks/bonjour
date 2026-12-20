@@ -27,10 +27,10 @@ def plan_envelope(path, body, principal, service):
     """Contract-shaped plan (assemble @ 18293f0 build_act)."""
     bare = lambda d: d.removeprefix("sha256:")
     c = cli.PLAN_CONTRACT[path]
-    act = {"kind": "act", "c": 124, "phase": "instant",
-           "stratum": "reported", "s": principal, "o": body["board"],
+    act = {"kind": "act", "c": c["c"], "phase": "instant",
+           "stratum": c["stratum"], "s": principal, "o": body["board"],
            "k": c["k"], "data": {"kernel": {}, "bridge": {"assemble": {
-               "operation": path, "bridge": c["bridge"]}},
+               "operation": c["op"], "bridge": c["bridge"]}},
                "provenance": {"source": c["src"] or "assemble-review"}}}
     if c["src"]:
         act["src"] = c["src"]

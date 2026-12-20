@@ -66,6 +66,8 @@ Provider-planned envelopes are signed only if they match
 docs): per-path bridge id, scope_pin service, act kind and src, plus
 act content equal to the request (cited digests, assignee, exact return
 text or its sha256 above 1,024 bytes, review reason). Anything else
-refuses `SigningRefused` and records `refused-unsigned`. Not covered:
-facet envelopes (provider-side, label-only) and unknown top-level
-envelope fields.
+refuses `SigningRefused` and records `refused-unsigned`. The planned act and envelope must carry exactly the declared key set
+(no extra `src`/`for`/fields), `data.kernel == {}`, the declared
+coordinate/stratum, and facets limited to topic/service/sensitivity with
+sensitivity/topic equal to the request. Not covered: facet envelopes
+(provider-side, label-only), the `service` facet value, and `material`.

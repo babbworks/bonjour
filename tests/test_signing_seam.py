@@ -193,8 +193,35 @@ class PlanedEnvelopeGuard(unittest.TestCase):
         def src(e): e["act"]["src"] = "assemble-return"; return e
         def extra_bucket(e):
             e["act"]["data"]["bridge"]["note"] = {}; return e
-        for m in (cites, agent, kind, so, src, extra_bucket):
+        def kernel(e): e["act"]["data"]["kernel"] = {"x": 1}; return e
+        def extra_key(e): e["act"]["extra"] = 1; return e
+        def coord(e): e["act"]["c"] = 42; return e
+        def op(e):
+            e["act"]["data"]["bridge"]["assemble"]["operation"] = "x"
+            return e
+        def env_key(e): e["surprise"] = 1; return e
+        def sens(e): e["facets"] = {"sensitivity": "public"}; return e
+        def facet_name(e): e["facets"] = {"owner": "x"}; return e
+        for m in (cites, agent, kind, so, src, extra_bucket, kernel,
+                  extra_key, coord, op, env_key, sens, facet_name):
             self._run(m)
+
+    def test_review_paths_refuse_injected_src_and_for(self):
+        body = {"request_key": "rev-1", "board": "babb-work",
+                "return_digest": self.DIGEST, "reason": "ok",
+                "review_digest": self.DIGEST}
+        for path in ("/api/review/accept", "/api/review/join"):
+            def src(e): e["act"]["src"] = "assemble-review"; return e
+            def foor(e): e["act"]["for"] = "claude"; return e
+            self._run(src, path, body)
+            self._run(foor, path, body)
+
+    def test_matching_facets_pass(self):
+        path, body, env = self._plan()
+        body["sensitivity"] = "private"
+        env["facets"] = {"sensitivity": "private", "service": "dispatch"}
+        cli._check_planned(CONFIG, None, env, "dispatch-ab", "babb-work",
+                           path, body)
 
     def test_return_text_and_digest(self):
         path = "/api/returns/submit"

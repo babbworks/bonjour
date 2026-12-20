@@ -174,21 +174,32 @@ def _fold_key(key):
 # review.refuse,review.join}.md (role sources). A plan whose bridge id,
 # scope service, act kind or src is not listed for the path is refused.
 PLAN_CONTRACT = {
-    "/api/dispatch/assign": {"bridge": "bridge/dispatch-assign/1",
+    "/api/dispatch/assign": {"op": "dispatch.assign", "c": 124, "stratum": "reported",
+        "bridge": "bridge/dispatch-assign/1",
                              "service": "dispatch", "k": "dispatch",
                              "src": "assemble-dispatch"},
-    "/api/returns/submit": {"bridge": "bridge/returns-submit/1",
+    "/api/returns/submit": {"op": "returns.submit", "c": 74, "stratum": "reported",
+        "bridge": "bridge/returns-submit/1",
                             "service": "returns", "k": "return",
                             "src": "assemble-return"},
-    "/api/review/accept": {"bridge": "bridge/review-accept/1",
+    "/api/review/accept": {"op": "review.accept", "c": 42, "stratum": "enacted",
+        "bridge": "bridge/review-accept/1",
                            "service": "review", "k": "review",
                            "src": None},
-    "/api/review/refuse": {"bridge": "bridge/review-refuse/1",
+    "/api/review/refuse": {"op": "review.refuse", "c": 11, "stratum": "enacted",
+        "bridge": "bridge/review-refuse/1",
                            "service": "review", "k": "review",
                            "src": None},
-    "/api/review/join": {"bridge": "bridge/review-join/1",
+    "/api/review/join": {"op": "review.join", "c": 10, "stratum": "enacted",
+        "bridge": "bridge/review-join/1",
                          "service": "review", "k": "join", "src": None},
 }
+ENVELOPE_KEYS = {"request_key", "board", "principal", "recorder",
+                 "operator_stance", "scope_pin", "bridge", "facets", "act"}
+ENVELOPE_OPTIONAL = {"identity", "material"}
+ACT_KEYS = {"kind", "c", "phase", "stratum", "s", "o", "k", "m",
+            "cites", "data"}
+FACET_NAMES = {"topic", "service", "sensitivity"}
 RETURN_INLINE_MAX = 1024  # UTF-8 bytes; larger text is a CAS digest
 
 
@@ -213,17 +224,31 @@ def _check_act_content(path, body, env):
     if not isinstance(act, dict):
         raise SigningRefused("refused before signing: plan has no act")
     contract = PLAN_CONTRACT[path]
-    bridge_data = ((act.get("data") or {}).get("bridge") or {})
-    if set(bridge_data) != {"assemble"}:
+    expected_keys = ACT_KEYS | ({"src"} if contract["src"] else set()) \
+        | ({"for"} if path == "/api/dispatch/assign" else set())
+    if set(act) != expected_keys:
+        raise SigningRefused("refused before signing: planned act keys "
+                             "are not exactly the path's declared set")
+    data = act.get("data") or {}
+    if (data.get("kernel") != {}
+            or data.get("bridge") != {"assemble": {
+                "operation": contract["op"],
+                "bridge": contract["bridge"]}}
+            or set(data) != {"kernel", "bridge", "provenance"}
+            or data.get("provenance") != {
+                "source": contract["src"] or "assemble-review"}):
+        raise SigningRefused("refused before signing: planned act data "
+                             "is not the path's declared form")
+    if (act.get("kind") != "act" or act.get("k") != contract["k"]
+            or act.get("c") != contract["c"]
+            or act.get("phase") != "instant"
+            or act.get("stratum") != contract["stratum"]):
         raise SigningRefused("refused before signing: planned act "
-                             "bridge bucket is not the assemble bucket")
-    if act.get("kind") != "act" or act.get("k") != contract["k"]:
-        raise SigningRefused("refused before signing: planned act kind "
-                             "does not match the path")
+                             "kind/coordinate/stratum do not match the path")
     if act.get("s") != env.get("principal") or act.get("o") != env.get("board"):
         raise SigningRefused("refused before signing: planned act s/o "
                              "do not match principal/board")
-    if contract["src"] is not None and act.get("src") != contract["src"]:
+    if act.get("src") != contract["src"]:  # None: src must be absent
         raise SigningRefused("refused before signing: planned act src "
                              "is not the path's declared source")
     if act.get("cites") != _expected_cites(path, body):
@@ -247,6 +272,18 @@ def _check_act_content(path, body, env):
     elif m != {"type": "text", "value": body["reason"]}:
         raise SigningRefused("refused before signing: planned review "
                              "reason does not match the request")
+
+
+def _check_facets(facets, body):
+    """Planned facets may only restate the request: known names, the
+    requested sensitivity/topic, never a conflicting value."""
+    if not isinstance(facets, dict) or not set(facets) <= FACET_NAMES:
+        raise SigningRefused("refused before signing: planned facets "
+                             "carry an unknown facet name")
+    for name in ("sensitivity", "topic"):
+        if name in facets and facets[name] != body.get(name):
+            raise SigningRefused(f"refused before signing: planned "
+                                 f"facet {name} does not match the request")
 
 
 def _check_planned(config, agent, env, key, board, path=None, body=None):
@@ -284,6 +321,11 @@ def _check_planned(config, agent, env, key, board, path=None, body=None):
     if (env.get("scope_pin") or {}).get("board") != board:
         raise SigningRefused("refused before signing: planned scope_pin "
                            "board does not match the request")
+    if not (ENVELOPE_KEYS <= set(env)
+            <= ENVELOPE_KEYS | ENVELOPE_OPTIONAL):
+        raise SigningRefused("refused before signing: planned envelope "
+                             "keys are not the declared set")
+    _check_facets(env.get("facets"), body or {})
     contract = PLAN_CONTRACT.get(path)
     if contract is None:
         raise SigningRefused(f"refused before signing: no plan contract "
