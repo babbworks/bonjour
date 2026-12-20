@@ -174,23 +174,23 @@ def _fold_key(key):
 # review.refuse,review.join}.md (role sources). A plan whose bridge id,
 # scope service, act kind or src is not listed for the path is refused.
 PLAN_CONTRACT = {
-    "/api/dispatch/assign": {"op": "dispatch.assign", "c": 124, "stratum": "reported",
+    "/api/dispatch/assign": {"topic_default": "dispatch", "op": "dispatch.assign", "c": 124, "stratum": "reported",
         "bridge": "bridge/dispatch-assign/1",
                              "service": "dispatch", "k": "dispatch",
                              "src": "assemble-dispatch"},
-    "/api/returns/submit": {"op": "returns.submit", "c": 74, "stratum": "reported",
+    "/api/returns/submit": {"topic_default": "dispatch", "op": "returns.submit", "c": 74, "stratum": "reported",
         "bridge": "bridge/returns-submit/1",
                             "service": "returns", "k": "return",
                             "src": "assemble-return"},
-    "/api/review/accept": {"op": "review.accept", "c": 42, "stratum": "enacted",
+    "/api/review/accept": {"topic_default": "review", "op": "review.accept", "c": 42, "stratum": "enacted",
         "bridge": "bridge/review-accept/1",
                            "service": "review", "k": "review",
                            "src": None},
-    "/api/review/refuse": {"op": "review.refuse", "c": 11, "stratum": "enacted",
+    "/api/review/refuse": {"topic_default": "review", "op": "review.refuse", "c": 11, "stratum": "enacted",
         "bridge": "bridge/review-refuse/1",
                            "service": "review", "k": "review",
                            "src": None},
-    "/api/review/join": {"op": "review.join", "c": 10, "stratum": "enacted",
+    "/api/review/join": {"topic_default": "review", "op": "review.join", "c": 10, "stratum": "enacted",
         "bridge": "bridge/review-join/1",
                          "service": "review", "k": "join", "src": None},
 }
@@ -274,20 +274,18 @@ def _check_act_content(path, body, env):
                              "reason does not match the request")
 
 
-def _check_facets(facets, body, service):
-    """Planned facets must restate the request exactly: only known
-    names, requested sensitivity/topic present and equal, service
-    (when stated) equal to the path's service."""
-    if not isinstance(facets, dict) or not set(facets) <= FACET_NAMES:
+def _check_facets(facets, body, contract):
+    """Assemble 18293f0 resolve_facets always emits exactly
+    {topic, service, sensitivity}: topic defaults to the operation's
+    default topic (OPS[op][1]) and sensitivity to "private" when the
+    request omits them. Require that exact dict."""
+    expected = {"topic": body.get("topic", contract["topic_default"]),
+                "service": contract["service"],
+                "sensitivity": body.get("sensitivity", "private")}
+    if facets != expected:
         raise SigningRefused("refused before signing: planned facets "
-                             "carry an unknown facet name")
-    for name in ("sensitivity", "topic"):
-        if facets.get(name) != body.get(name):
-            raise SigningRefused(f"refused before signing: planned "
-                                 f"facet {name} does not match the request")
-    if facets.get("service", service) != service:
-        raise SigningRefused("refused before signing: planned facet "
-                             "service does not match the path")
+                             "are not exactly the request's "
+                             "topic/service/sensitivity")
 
 
 def _check_material(path, body, env):
@@ -362,7 +360,7 @@ def _check_planned(config, agent, env, key, board, path=None, body=None):
                                 "service": contract["service"]}:
         raise SigningRefused("refused before signing: planned scope_pin "
                              "is not exactly {board, path service}")
-    _check_facets(env.get("facets"), body, contract["service"])
+    _check_facets(env.get("facets"), body, contract)
     _check_material(path, body, env)
     if (env.get("bridge") or {}).get("id") == viewer.REVEAL_BRIDGE_ID \
             or "reveal" in (((env.get("act") or {}).get("data") or {})

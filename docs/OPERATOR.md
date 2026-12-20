@@ -68,8 +68,10 @@ act content equal to the request (cited digests, assignee, exact return
 text or its sha256 above 1,024 bytes, review reason). Anything else
 refuses `SigningRefused` and records `refused-unsigned`. The planned act and envelope must carry exactly the declared key set
 (no extra `src`/`for`/fields), `data.kernel == {}`, the declared
-coordinate/stratum, and facets limited to topic/service/sensitivity with
-sensitivity/topic equal to the request. Bridge and scope_pin must equal the declared objects exactly; `material`
+coordinate/stratum, and facets exactly `{topic, service, sensitivity}`: topic defaults to
+the operation's default (dispatch for assign/returns, review for review)
+and sensitivity to `private` when the request omits them (Assemble
+`resolve_facets`). Bridge and scope_pin must equal the declared objects exactly; `material`
 is allowed only as exactly `[{digest, bytes, media_type}]` computed from an
 over-limit return text. Not covered:
 facet envelopes (provider-side, label-only).

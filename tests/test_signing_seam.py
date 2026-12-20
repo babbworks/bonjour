@@ -229,7 +229,9 @@ class PlanedEnvelopeGuard(unittest.TestCase):
 
     def test_matching_facets_pass(self):
         path, body, env = self._plan()
-        env["facets"] = {"sensitivity": "private", "service": "dispatch"}
+        env["facets"] = {"topic": "stream", "service": "dispatch",
+                         "sensitivity": "private"}
+        body["topic"] = "stream"
         cli._check_planned(CONFIG, None, env, "dispatch-ab", "babb-work",
                            path, body)
 
