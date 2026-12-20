@@ -130,25 +130,33 @@ class RequestKey(unittest.TestCase):
 
 
 class PlanedEnvelopeGuard(unittest.TestCase):
-    def _run(self, mutate):
+    PATH = "/api/dispatch/assign"
+    DIGEST = "sha256:" + "ab" * 32
+
+    def _plan(self, path=None, body=None):
+        from tests.test_dispatch import plan_envelope
+        path = path or self.PATH
+        body = body or {"request_key": "dispatch-ab", "board": "babb-work",
+                        "capture_digest": self.DIGEST, "agent": "claude",
+                        "principal": "morgen"}
+        return path, body, plan_envelope(path, body, "morgen",
+                                         cli.PLAN_CONTRACT[path]["service"])
+
+    def _run(self, mutate, path=None, body=None):
         import json, tempfile
+        path, body, env = self._plan(path, body)
+        env = mutate(copy.deepcopy(env))
         state = tempfile.mkdtemp()
         sent = []
-        good = cli._envelope(CONFIG, None, "babb-work", "dispatch",
-                             "bridge/dispatch-assign/1", {"service":
-                             "dispatch"}, {"kind": "act", "data": {
-                                 "bridge": {}}}, "dispatch-ab")
-        env = mutate(copy.deepcopy(good))
 
-        def transport(path, body):
-            sent.append(body)
+        def transport(p, b):
+            sent.append(b)
             return {"status": "planned", "envelope": env}
         cli._transport[0] = transport
         try:
             with self.assertRaises(cli.SigningRefused):
-                cli._service_write(CONFIG, SEED, None, "/api/dispatch/assign",
-                                   {"request_key": "dispatch-ab",
-                                    "board": "babb-work"}, state)
+                cli._service_write(CONFIG, SEED, None, path, dict(body),
+                                   state)
         finally:
             cli._transport[0] = None
         self.assertTrue(all("identity" not in b for b in sent))
@@ -156,7 +164,7 @@ class PlanedEnvelopeGuard(unittest.TestCase):
             self.assertEqual(json.loads(f.readlines()[-1])["status"],
                              "refused-unsigned")
 
-    def test_refuses_mismatches_and_reveal_bridge(self):
+    def test_header_mismatches(self):
         def key(e): e["request_key"] = "other-key"; return e
         def board(e): e["board"] = "else"; return e
         def princ(e): e["principal"] = "stranger"; return e
@@ -168,6 +176,56 @@ class PlanedEnvelopeGuard(unittest.TestCase):
             return e
         for m in (key, board, princ, noncanon, reveal, reveal_act):
             self._run(m)
+
+    def test_unknown_bridge_and_service_refused(self):
+        def bridge(e): e["bridge"] = {"id": "bridge/other-thing/1"}; return e
+        def wrong_path_bridge(e):
+            e["bridge"] = {"id": "bridge/returns-submit/1"}; return e
+        def service(e): e["scope_pin"]["service"] = "writer"; return e
+        for m in (bridge, wrong_path_bridge, service):
+            self._run(m)
+
+    def test_act_content_must_match_request(self):
+        def cites(e): e["act"]["cites"] = ["cd" * 32]; return e
+        def agent(e): e["act"]["for"] = "codex"; return e
+        def kind(e): e["act"]["k"] = "join"; return e
+        def so(e): e["act"]["s"] = "stranger"; return e
+        def src(e): e["act"]["src"] = "assemble-return"; return e
+        def extra_bucket(e):
+            e["act"]["data"]["bridge"]["note"] = {}; return e
+        for m in (cites, agent, kind, so, src, extra_bucket):
+            self._run(m)
+
+    def test_return_text_and_digest(self):
+        path = "/api/returns/submit"
+        body = {"request_key": "ret-1", "board": "babb-work",
+                "dispatch_digest": self.DIGEST, "agent": "claude",
+                "text": "x" * 2000}
+        cfg_agent = dict(body)
+
+        def tamper(e): e["act"]["m"]["value"] = "sha256:" + "00" * 32; return e
+        import json, tempfile
+        from tests.test_dispatch import plan_envelope
+        env = plan_envelope(path, body, "claude", "returns")
+        import hashlib
+        env["act"]["m"] = {"type": "digest", "value": "sha256:"
+                           + hashlib.sha256(b"x" * 2000).hexdigest()}
+        cli._check_planned(CONFIG, "claude", env, "ret-1", "babb-work",
+                           path, body)  # honest large text passes
+        env["act"]["m"] = {"type": "text", "value": "x" * 2000}
+        with self.assertRaises(cli.SigningRefused):  # inline over limit
+            cli._check_planned(CONFIG, "claude", env, "ret-1", "babb-work",
+                               path, body)
+        env["act"]["m"] = {"type": "text", "value": "swapped"}
+        body["text"] = "short"
+        with self.assertRaises(cli.SigningRefused):
+            cli._check_planned(CONFIG, "claude", env, "ret-1", "babb-work",
+                               path, body)
+
+    def test_honest_plan_passes(self):
+        path, body, env = self._plan()
+        cli._check_planned(CONFIG, None, env, "dispatch-ab", "babb-work",
+                           path, body)
 
 
 if __name__ == "__main__":

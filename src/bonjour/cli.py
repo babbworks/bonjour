@@ -167,7 +167,89 @@ def _fold_key(key):
         raise BonjourError(f"refused at proposal: {exc}")
 
 
-def _check_planned(config, agent, env, key, board):
+# Per-path plan contract. Source: babbworks/assemble @ 18293f0,
+# provider/registry/declarations.json (bridge ids), provider/service.py
+# build_act (act shape: s,o,k,m,cites bare,src,for) and
+# docs/bridges/{dispatch.assign,returns.submit,review.accept,
+# review.refuse,review.join}.md (role sources). A plan whose bridge id,
+# scope service, act kind or src is not listed for the path is refused.
+PLAN_CONTRACT = {
+    "/api/dispatch/assign": {"bridge": "bridge/dispatch-assign/1",
+                             "service": "dispatch", "k": "dispatch",
+                             "src": "assemble-dispatch"},
+    "/api/returns/submit": {"bridge": "bridge/returns-submit/1",
+                            "service": "returns", "k": "return",
+                            "src": "assemble-return"},
+    "/api/review/accept": {"bridge": "bridge/review-accept/1",
+                           "service": "review", "k": "review",
+                           "src": None},
+    "/api/review/refuse": {"bridge": "bridge/review-refuse/1",
+                           "service": "review", "k": "review",
+                           "src": None},
+    "/api/review/join": {"bridge": "bridge/review-join/1",
+                         "service": "review", "k": "join", "src": None},
+}
+RETURN_INLINE_MAX = 1024  # UTF-8 bytes; larger text is a CAS digest
+
+
+def _bare(digest):
+    return str(digest).removeprefix("sha256:")
+
+
+def _expected_cites(path, body):
+    if path == "/api/dispatch/assign":
+        return [_bare(body["capture_digest"])]
+    if path == "/api/returns/submit":
+        return [_bare(body["dispatch_digest"])]
+    if path == "/api/review/join":
+        return [_bare(body["return_digest"]), _bare(body["review_digest"])]
+    return [_bare(body["return_digest"])]
+
+
+def _check_act_content(path, body, env):
+    """The act must say what was requested: owner/agent roles, kind,
+    cited digests, assignee and the exact text (or its digest)."""
+    act = env.get("act")
+    if not isinstance(act, dict):
+        raise SigningRefused("refused before signing: plan has no act")
+    contract = PLAN_CONTRACT[path]
+    bridge_data = ((act.get("data") or {}).get("bridge") or {})
+    if set(bridge_data) != {"assemble"}:
+        raise SigningRefused("refused before signing: planned act "
+                             "bridge bucket is not the assemble bucket")
+    if act.get("kind") != "act" or act.get("k") != contract["k"]:
+        raise SigningRefused("refused before signing: planned act kind "
+                             "does not match the path")
+    if act.get("s") != env.get("principal") or act.get("o") != env.get("board"):
+        raise SigningRefused("refused before signing: planned act s/o "
+                             "do not match principal/board")
+    if contract["src"] is not None and act.get("src") != contract["src"]:
+        raise SigningRefused("refused before signing: planned act src "
+                             "is not the path's declared source")
+    if act.get("cites") != _expected_cites(path, body):
+        raise SigningRefused("refused before signing: planned act cites "
+                             "do not match the requested digests")
+    m = act.get("m") or {}
+    if path == "/api/dispatch/assign":
+        if act.get("for") != body["agent"] or m != {"type": "void"}:
+            raise SigningRefused("refused before signing: planned "
+                                 "assignee/limit do not match the request")
+    elif path == "/api/returns/submit":
+        raw = body["text"].encode()
+        if len(raw) <= RETURN_INLINE_MAX:
+            ok = m == {"type": "text", "value": body["text"]}
+        else:
+            ok = m == {"type": "digest", "value":
+                       "sha256:" + hashlib.sha256(raw).hexdigest()}
+        if not ok:
+            raise SigningRefused("refused before signing: planned return "
+                                 "text/digest does not match the request")
+    elif m != {"type": "text", "value": body["reason"]}:
+        raise SigningRefused("refused before signing: planned review "
+                             "reason does not match the request")
+
+
+def _check_planned(config, agent, env, key, board, path=None, body=None):
     """Refuse to sign a provider-planned envelope that is not the one
     we asked for: non-canonical names, a different request key /
     board / principal / recorder / stance, or a viewer-reveal bridge
@@ -202,11 +284,22 @@ def _check_planned(config, agent, env, key, board):
     if (env.get("scope_pin") or {}).get("board") != board:
         raise SigningRefused("refused before signing: planned scope_pin "
                            "board does not match the request")
+    contract = PLAN_CONTRACT.get(path)
+    if contract is None:
+        raise SigningRefused(f"refused before signing: no plan contract "
+                             f"for {path!r}")
+    if (env.get("bridge") or {}).get("id") != contract["bridge"]:
+        raise SigningRefused("refused before signing: planned bridge id "
+                             "is not the path's declared bridge")
+    if (env.get("scope_pin") or {}).get("service") != contract["service"]:
+        raise SigningRefused("refused before signing: planned scope_pin "
+                             "service does not match the path")
     if (env.get("bridge") or {}).get("id") == viewer.REVEAL_BRIDGE_ID \
             or "reveal" in (((env.get("act") or {}).get("data") or {})
                             .get("bridge") or {}):
         raise SigningRefused("refused before signing: plans may not carry "
                            "a viewer-reveal binding")
+    _check_act_content(path, body, env)
 
 
 def _intent(state, record):
@@ -318,7 +411,7 @@ def _service_write(config, seed, agent, path, body, state):
                             "at": int(time.time())})
             return planned
         env = planned["envelope"]
-        _check_planned(config, agent, env, key, board)
+        _check_planned(config, agent, env, key, board, path, body)
         now = int(time.time())
         claim = bi.make_claim(
             env, operator=names.fold_name(config["operator"], "operator"),

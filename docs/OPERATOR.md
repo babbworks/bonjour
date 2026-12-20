@@ -58,3 +58,14 @@ import; the Writer still re-checks and judges ownership. Signing grants
 no authority. Limits: the provider must have `STREAM_BONJOUR_TRUSTED_KEYS`
 configured with the operator key; the laptop witness of a live reveal
 is still owed. Tests: `python3 -m unittest tests.test_signing_seam`.
+
+### Plan contract (pre-sign)
+
+Provider-planned envelopes are signed only if they match
+`cli.PLAN_CONTRACT` (source: Assemble 18293f0 declarations and bridge
+docs): per-path bridge id, scope_pin service, act kind and src, plus
+act content equal to the request (cited digests, assignee, exact return
+text or its sha256 above 1,024 bytes, review reason). Anything else
+refuses `SigningRefused` and records `refused-unsigned`. Not covered:
+facet envelopes (provider-side, label-only) and unknown top-level
+envelope fields.
