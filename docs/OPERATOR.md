@@ -70,5 +70,6 @@ refuses `SigningRefused` and records `refused-unsigned`. The planned act and env
 (no extra `src`/`for`/fields), `data.kernel == {}`, the declared
 coordinate/stratum, and facets limited to topic/service/sensitivity with
 sensitivity/topic equal to the request. Bridge and scope_pin must equal the declared objects exactly; `material`
-is allowed only as the sha256 of an over-limit return text. Not covered:
+is allowed only as exactly `[{digest, bytes, media_type}]` computed from an
+over-limit return text. Not covered:
 facet envelopes (provider-side, label-only).

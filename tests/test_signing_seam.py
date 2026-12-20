@@ -247,13 +247,18 @@ class PlanedEnvelopeGuard(unittest.TestCase):
         import hashlib
         env["act"]["m"] = {"type": "digest", "value": "sha256:"
                            + hashlib.sha256(b"x" * 2000).hexdigest()}
-        env["material"] = [{"digest": env["act"]["m"]["value"]}]
+        good = {"digest": env["act"]["m"]["value"], "bytes": 2000,
+                "media_type": "text/plain;charset=utf-8"}
+        env["material"] = [good]
         cli._check_planned(CONFIG, "claude", env, "ret-1", "babb-work",
                            path, body)  # honest large text + material passes
-        env["material"] = [{"digest": "sha256:" + "22" * 32}]
-        with self.assertRaises(cli.SigningRefused):
-            cli._check_planned(CONFIG, "claude", env, "ret-1", "babb-work",
-                               path, body)
+        for bad in ([{**good, "digest": "sha256:" + "22" * 32}],
+                    [{**good, "extra": 1}], [{**good, "bytes": 1}],
+                    [good, good], [{"digest": good["digest"]}]):
+            env["material"] = bad
+            with self.assertRaises(cli.SigningRefused):
+                cli._check_planned(CONFIG, "claude", env, "ret-1",
+                                   "babb-work", path, body)
         del env["material"]
         env["act"]["m"] = {"type": "text", "value": "x" * 2000}
         with self.assertRaises(cli.SigningRefused):  # inline over limit
