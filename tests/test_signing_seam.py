@@ -138,7 +138,8 @@ class PlanedEnvelopeGuard(unittest.TestCase):
         path = path or self.PATH
         body = body or {"request_key": "dispatch-ab", "board": "babb-work",
                         "capture_digest": self.DIGEST, "agent": "claude",
-                        "principal": "morgen"}
+                        "principal": "morgen",
+                        "sensitivity": "private"}
         return path, body, plan_envelope(path, body, "morgen",
                                          cli.PLAN_CONTRACT[path]["service"])
 
@@ -201,9 +202,19 @@ class PlanedEnvelopeGuard(unittest.TestCase):
             return e
         def env_key(e): e["surprise"] = 1; return e
         def sens(e): e["facets"] = {"sensitivity": "public"}; return e
+        def sens_missing(e): e["facets"] = {}; return e
+        def svc_facet(e):
+            e["facets"] = {"sensitivity": "private", "service": "writer"}
+            return e
+        def bridge_extra(e): e["bridge"]["x"] = 1; return e
+        def pin_extra(e): e["scope_pin"]["x"] = 1; return e
+        def material(e):
+            e["material"] = [{"digest": "sha256:" + "11" * 32}]; return e
         def facet_name(e): e["facets"] = {"owner": "x"}; return e
         for m in (cites, agent, kind, so, src, extra_bucket, kernel,
-                  extra_key, coord, op, env_key, sens, facet_name):
+                  extra_key, coord, op, env_key, sens, facet_name,
+                  sens_missing, svc_facet, bridge_extra, pin_extra,
+                  material):
             self._run(m)
 
     def test_review_paths_refuse_injected_src_and_for(self):
@@ -218,7 +229,6 @@ class PlanedEnvelopeGuard(unittest.TestCase):
 
     def test_matching_facets_pass(self):
         path, body, env = self._plan()
-        body["sensitivity"] = "private"
         env["facets"] = {"sensitivity": "private", "service": "dispatch"}
         cli._check_planned(CONFIG, None, env, "dispatch-ab", "babb-work",
                            path, body)
@@ -237,8 +247,14 @@ class PlanedEnvelopeGuard(unittest.TestCase):
         import hashlib
         env["act"]["m"] = {"type": "digest", "value": "sha256:"
                            + hashlib.sha256(b"x" * 2000).hexdigest()}
+        env["material"] = [{"digest": env["act"]["m"]["value"]}]
         cli._check_planned(CONFIG, "claude", env, "ret-1", "babb-work",
-                           path, body)  # honest large text passes
+                           path, body)  # honest large text + material passes
+        env["material"] = [{"digest": "sha256:" + "22" * 32}]
+        with self.assertRaises(cli.SigningRefused):
+            cli._check_planned(CONFIG, "claude", env, "ret-1", "babb-work",
+                               path, body)
+        del env["material"]
         env["act"]["m"] = {"type": "text", "value": "x" * 2000}
         with self.assertRaises(cli.SigningRefused):  # inline over limit
             cli._check_planned(CONFIG, "claude", env, "ret-1", "babb-work",

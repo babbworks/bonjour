@@ -69,5 +69,6 @@ text or its sha256 above 1,024 bytes, review reason). Anything else
 refuses `SigningRefused` and records `refused-unsigned`. The planned act and envelope must carry exactly the declared key set
 (no extra `src`/`for`/fields), `data.kernel == {}`, the declared
 coordinate/stratum, and facets limited to topic/service/sensitivity with
-sensitivity/topic equal to the request. Not covered: facet envelopes
-(provider-side, label-only), the `service` facet value, and `material`.
+sensitivity/topic equal to the request. Bridge and scope_pin must equal the declared objects exactly; `material`
+is allowed only as the sha256 of an over-limit return text. Not covered:
+facet envelopes (provider-side, label-only).

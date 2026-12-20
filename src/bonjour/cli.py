@@ -196,7 +196,7 @@ PLAN_CONTRACT = {
 }
 ENVELOPE_KEYS = {"request_key", "board", "principal", "recorder",
                  "operator_stance", "scope_pin", "bridge", "facets", "act"}
-ENVELOPE_OPTIONAL = {"identity", "material"}
+ENVELOPE_OPTIONAL = {"identity", "material"}  # material: see _check_material
 ACT_KEYS = {"kind", "c", "phase", "stratum", "s", "o", "k", "m",
             "cites", "data"}
 FACET_NAMES = {"topic", "service", "sensitivity"}
@@ -274,16 +274,39 @@ def _check_act_content(path, body, env):
                              "reason does not match the request")
 
 
-def _check_facets(facets, body):
-    """Planned facets may only restate the request: known names, the
-    requested sensitivity/topic, never a conflicting value."""
+def _check_facets(facets, body, service):
+    """Planned facets must restate the request exactly: only known
+    names, requested sensitivity/topic present and equal, service
+    (when stated) equal to the path's service."""
     if not isinstance(facets, dict) or not set(facets) <= FACET_NAMES:
         raise SigningRefused("refused before signing: planned facets "
                              "carry an unknown facet name")
     for name in ("sensitivity", "topic"):
-        if name in facets and facets[name] != body.get(name):
+        if facets.get(name) != body.get(name):
             raise SigningRefused(f"refused before signing: planned "
                                  f"facet {name} does not match the request")
+    if facets.get("service", service) != service:
+        raise SigningRefused("refused before signing: planned facet "
+                             "service does not match the path")
+
+
+def _check_material(path, body, env):
+    """Material is allowed only for a returns/submit over the inline
+    limit, and must be exactly the sha256 of the requested text."""
+    material = env.get("material")
+    if material is None:
+        return
+    raw = body.get("text", "").encode() if path == "/api/returns/submit" \
+        else None
+    if raw is None or len(raw) <= RETURN_INLINE_MAX:
+        raise SigningRefused("refused before signing: planned envelope "
+                             "carries unexpected material")
+    digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+    if not (isinstance(material, list) and len(material) == 1
+            and isinstance(material[0], dict)
+            and material[0].get("digest") == digest):
+        raise SigningRefused("refused before signing: planned material "
+                             "is not the digest of the requested text")
 
 
 def _check_planned(config, agent, env, key, board, path=None, body=None):
@@ -325,17 +348,19 @@ def _check_planned(config, agent, env, key, board, path=None, body=None):
             <= ENVELOPE_KEYS | ENVELOPE_OPTIONAL):
         raise SigningRefused("refused before signing: planned envelope "
                              "keys are not the declared set")
-    _check_facets(env.get("facets"), body or {})
     contract = PLAN_CONTRACT.get(path)
     if contract is None:
         raise SigningRefused(f"refused before signing: no plan contract "
                              f"for {path!r}")
-    if (env.get("bridge") or {}).get("id") != contract["bridge"]:
-        raise SigningRefused("refused before signing: planned bridge id "
-                             "is not the path's declared bridge")
-    if (env.get("scope_pin") or {}).get("service") != contract["service"]:
+    if env.get("bridge") != {"id": contract["bridge"]}:
+        raise SigningRefused("refused before signing: planned bridge is "
+                             "not exactly the path's declared bridge")
+    if env.get("scope_pin") != {"board": board,
+                                "service": contract["service"]}:
         raise SigningRefused("refused before signing: planned scope_pin "
-                             "service does not match the path")
+                             "is not exactly {board, path service}")
+    _check_facets(env.get("facets"), body, contract["service"])
+    _check_material(path, body, env)
     if (env.get("bridge") or {}).get("id") == viewer.REVEAL_BRIDGE_ID \
             or "reveal" in (((env.get("act") or {}).get("data") or {})
                             .get("bridge") or {}):
