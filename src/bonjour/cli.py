@@ -292,7 +292,8 @@ def _check_facets(facets, body, service):
 
 def _check_material(path, body, env):
     """Material is allowed only for a returns/submit over the inline
-    limit, and must be exactly the sha256 of the requested text."""
+    limit, and must be exactly the CAS reference (digest, bytes, media_type)
+    computed locally from the requested text."""
     material = env.get("material")
     if material is None:
         return
@@ -302,11 +303,13 @@ def _check_material(path, body, env):
         raise SigningRefused("refused before signing: planned envelope "
                              "carries unexpected material")
     digest = "sha256:" + hashlib.sha256(raw).hexdigest()
-    if not (isinstance(material, list) and len(material) == 1
-            and isinstance(material[0], dict)
-            and material[0].get("digest") == digest):
+    # Shape per assemble @ 18293f0 provider/service.py plan_return.
+    expected = [{"digest": digest, "bytes": len(raw),
+                 "media_type": "text/plain;charset=utf-8"}]
+    if material != expected:
         raise SigningRefused("refused before signing: planned material "
-                             "is not the digest of the requested text")
+                             "is not exactly the requested text's CAS "
+                             "reference")
 
 
 def _check_planned(config, agent, env, key, board, path=None, body=None):
