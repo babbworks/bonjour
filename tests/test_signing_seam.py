@@ -129,5 +129,46 @@ class RequestKey(unittest.TestCase):
             cli._transport[0] = None
 
 
+class PlanedEnvelopeGuard(unittest.TestCase):
+    def _run(self, mutate):
+        import json, tempfile
+        state = tempfile.mkdtemp()
+        sent = []
+        good = cli._envelope(CONFIG, None, "babb-work", "dispatch",
+                             "bridge/dispatch-assign/1", {"service":
+                             "dispatch"}, {"kind": "act", "data": {
+                                 "bridge": {}}}, "dispatch-ab")
+        env = mutate(copy.deepcopy(good))
+
+        def transport(path, body):
+            sent.append(body)
+            return {"status": "planned", "envelope": env}
+        cli._transport[0] = transport
+        try:
+            with self.assertRaises(cli.SigningRefused):
+                cli._service_write(CONFIG, SEED, None, "/api/dispatch/assign",
+                                   {"request_key": "dispatch-ab",
+                                    "board": "babb-work"}, state)
+        finally:
+            cli._transport[0] = None
+        self.assertTrue(all("identity" not in b for b in sent))
+        with open(pathlib.Path(state) / "intents.jsonl") as f:
+            self.assertEqual(json.loads(f.readlines()[-1])["status"],
+                             "refused-unsigned")
+
+    def test_refuses_mismatches_and_reveal_bridge(self):
+        def key(e): e["request_key"] = "other-key"; return e
+        def board(e): e["board"] = "else"; return e
+        def princ(e): e["principal"] = "stranger"; return e
+        def noncanon(e): e["board"] = "Babb-Work"; return e
+        def reveal(e):
+            e["bridge"] = {"id": viewer.REVEAL_BRIDGE_ID}; return e
+        def reveal_act(e):
+            e["act"]["data"]["bridge"]["reveal"] = {"route": "cas-read"}
+            return e
+        for m in (key, board, princ, noncanon, reveal, reveal_act):
+            self._run(m)
+
+
 if __name__ == "__main__":
     unittest.main()

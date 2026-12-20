@@ -47,6 +47,10 @@ class BonjourError(ValueError):
     pass
 
 
+class SigningRefused(BonjourError):
+    """Refused before signing: nothing was signed or sent."""
+
+
 def _paths(state):
     root = pathlib.Path(state).expanduser()
     return root, root / "config.json", root / "operator.key"
@@ -163,6 +167,46 @@ def _fold_key(key):
         raise BonjourError(f"refused at proposal: {exc}")
 
 
+def _check_planned(config, agent, env, key, board):
+    """Refuse to sign a provider-planned envelope that is not the one
+    we asked for: non-canonical names, a different request key /
+    board / principal / recorder / stance, or a viewer-reveal bridge
+    (a plan must never become a reveal credential)."""
+    if not isinstance(env, dict):
+        raise SigningRefused("refused before signing: plan is not an envelope")
+    try:
+        canonical = names.fold_envelope(env) == env
+    except names.NameError_:
+        canonical = False
+    if not canonical:
+        raise SigningRefused("refused before signing: planned envelope "
+                           "is not in canonical folded form")
+    operator = names.fold_name(config["operator"], "operator")
+    # The provider derives its own namespaced request key
+    # (e.g. op:default:<key>:act); ours must be a whole segment of it.
+    if key not in str(env.get("request_key")).split(":"):
+        raise SigningRefused("refused before signing: planned "
+                             "request_key does not carry the request key")
+    for field, want in (("board", board),
+                        ("operator_stance", config["operator_stance"])):
+        if env.get(field) != want:
+            raise SigningRefused(f"refused before signing: planned "
+                                 f"{field} does not match the request")
+    for field in ("principal", "recorder"):
+        if env.get(field) not in (operator, agent):
+            raise SigningRefused(f"refused before signing: planned "
+                                 f"{field} is neither operator nor "
+                                 "requesting agent")
+    if (env.get("scope_pin") or {}).get("board") != board:
+        raise SigningRefused("refused before signing: planned scope_pin "
+                           "board does not match the request")
+    if (env.get("bridge") or {}).get("id") == viewer.REVEAL_BRIDGE_ID \
+            or "reveal" in (((env.get("act") or {}).get("data") or {})
+                            .get("bridge") or {}):
+        raise SigningRefused("refused before signing: plans may not carry "
+                           "a viewer-reveal binding")
+
+
 def _intent(state, record):
     root = pathlib.Path(state).expanduser()
     root.mkdir(parents=True, exist_ok=True)
@@ -272,6 +316,7 @@ def _service_write(config, seed, agent, path, body, state):
                             "at": int(time.time())})
             return planned
         env = planned["envelope"]
+        _check_planned(config, agent, env, key, board)
         now = int(time.time())
         claim = bi.make_claim(
             env, operator=names.fold_name(config["operator"], "operator"),
@@ -283,6 +328,11 @@ def _service_write(config, seed, agent, path, body, state):
             secret_seed=seed)
         result = post(config, path, {**body, "identity": claim},
                       _transport[0])
+    except SigningRefused:
+        _intent(state, {"request_key": key, "board": body["board"],
+                        "status": "refused-unsigned",
+                        "at": int(time.time())})
+        raise
     except BonjourError:
         _intent(state, {"request_key": key, "board": body["board"],
                         "status": "unknown", "at": int(time.time())})
