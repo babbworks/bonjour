@@ -25,6 +25,8 @@ import uuid
 from . import identity as bi
 from . import services as services_mod
 from . import keystore
+from . import names
+from . import viewer
 
 TOPICS = {
     "stream", "bonjour", "assemble", "genero", "reader", "writer",
@@ -130,18 +132,35 @@ def _envelope(config, agent, board, service, bridge, facets, act,
            "operator_stance": config["operator_stance"],
            "scope_pin": {"board": board, "service": service},
            "bridge": {"id": bridge}, "facets": facets, "act": act}
-    return env
+    try:
+        return names.fold_envelope(env)
+    except names.NameError_ as exc:
+        raise BonjourError(f"refused before signing: {exc}")
 
 
 def _sign(config, seed, agent, env):
     now = int(time.time())
+    try:
+        operator = names.fold_name(config["operator"], "operator")
+        agent = names.fold_name(agent, "agent") if agent else None
+    except names.NameError_ as exc:
+        raise BonjourError(f"refused before signing: {exc}")
     env["identity"] = bi.make_claim(
-        env, operator=config["operator"], agent=agent,
+        env, operator=operator, agent=agent,
         operator_stance=env["operator_stance"],
         scope_pin=env["scope_pin"], session_id=config["session_id"],
         issued_at=now, expires_at=now + 1800, os_uid=os.getuid(),
         secret_seed=seed)
     return env
+
+
+def _fold_key(key):
+    """Fold + grammar-check a request key at proposal, so the
+    persisted intent carries the exact key the Writer namespaces."""
+    try:
+        return names.fold_request_key(key)
+    except names.NameError_ as exc:
+        raise BonjourError(f"refused at proposal: {exc}")
 
 
 def _intent(state, record):
@@ -164,7 +183,7 @@ def _capture(config, seed, agent, service, text, topic, sensitivity,
     board = (config.get("scope_pin") or {}).get("board", "babb-work")
     principal = agent or config["operator"]
     owner = config["operator"]
-    key = f"{service}-{uuid.uuid4().hex}"
+    key = _fold_key(f"{service}-{uuid.uuid4().hex}")
     facets = {"topic": topic, "service": service,
               "sensitivity": sensitivity}
     bridge_key = "question" if service == "questions" else "note"
@@ -236,7 +255,12 @@ def _service_write(config, seed, agent, path, body, state):
     caller; ingress is the connection name. Unknown outcomes are
     recorded in intents and never auto-retried.
     """
-    key = body["request_key"]
+    key = _fold_key(body["request_key"])
+    try:
+        board = names.fold_name(body["board"], "board")
+    except names.NameError_ as exc:
+        raise BonjourError(f"refused at proposal: {exc}")
+    body = {**body, "request_key": key, "board": board}
     _intent(state, {"request_key": key, "board": body["board"],
                     "service": path, "status": "prepared",
                     "at": int(time.time())})
@@ -250,7 +274,7 @@ def _service_write(config, seed, agent, path, body, state):
         env = planned["envelope"]
         now = int(time.time())
         claim = bi.make_claim(
-            env, operator=config["operator"],
+            env, operator=names.fold_name(config["operator"], "operator"),
             agent=agent if env.get("principal") == agent else None,
             operator_stance=env["operator_stance"],
             scope_pin=env["scope_pin"],
