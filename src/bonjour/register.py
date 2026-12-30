@@ -191,6 +191,10 @@ class Register:
         with self._locked():
             self._append({"t": "sent", "of": key, "board": board, "act": act})
 
+    def holds_act(self, act: str, board: str) -> bool:
+        return any(e["t"] == "sent" and e["act"] == act
+                   and e["board"] == board for e in self._events())
+
     def act_of(self, key: str, board: str) -> str | None:
         """The board's digest for a sent record, for later records to cite."""
         for e in self._events():

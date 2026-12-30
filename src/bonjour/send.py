@@ -8,7 +8,10 @@ so sending again after a lost reply gets the first receipt back.
 """
 from __future__ import annotations
 
+import re
+
 CREATE, SUPERSEDE, ATTEST = 2, 3, 10
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 
 def _act(event, register, board, principal, where):
@@ -63,7 +66,15 @@ def send(register, board, principal, submit, unreachable, provider) -> dict:
                             + str(receipt.get("reason")
                                   or receipt.get("error") or receipt))
             continue
-        register.mark_sent(event["key"], where, receipt["act_digest"])
+        # The provider's word, which a later record will cite under our
+        # signature: it must be a digest, and not one already used.
+        digest = receipt.get("act_digest")
+        if (not isinstance(digest, str) or not DIGEST.fullmatch(digest)
+                or register.holds_act(digest, where)):
+            problems.append(f"{event['key']}: the provider returned no "
+                            "usable digest")
+            continue
+        register.mark_sent(event["key"], where, digest)
         sent.append(event["key"])
     return {"board": board, "sent": sent,
             "waiting": len(register.unsent(where)), "problems": problems}

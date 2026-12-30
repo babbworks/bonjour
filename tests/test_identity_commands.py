@@ -67,6 +67,31 @@ class Offline(Base):
         self.assertIn("bonjour init", out["error"])
 
 
+class BadReceipts(Base):
+    """A later record cites the digest, and is signed: check it first."""
+
+    def answer(self, digest):
+        return lambda path, body: {"status": "accepted",
+                                   "act_digest": digest}
+
+    def test_a_malformed_digest_is_not_recorded(self):
+        self.run_cli("init")
+        self.run_cli("new", "person")
+        for bad in (None, 7, "", "sha256:00", "sha256:" + "g" * 64,
+                    "sha256:" + "a" * 64 + "\n"):
+            code, out = self.run_cli("send", transport=self.answer(bad))
+            self.assertEqual((code, out["sent"], out["waiting"]), (1, [], 1),
+                             repr(bad))
+
+    def test_one_digest_cannot_stand_for_two_records(self):
+        self.run_cli("init")
+        self.run_cli("new", "person")
+        self.run_cli("new", "person")
+        code, out = self.run_cli(
+            "send", transport=self.answer("sha256:" + "a" * 64))
+        self.assertEqual((code, len(out["sent"]), out["waiting"]), (1, 1, 1))
+
+
 class Unreachable(Base):
     def test_everything_stays_waiting(self):
         self.run_cli("init")
@@ -143,7 +168,7 @@ class Sending(Base):
         self.run_cli("new", "person", "Ann")
 
         def elsewhere(path, body):
-            return {"status": "accepted", "act_digest": "sha256:00"}
+            return {"status": "accepted", "act_digest": "sha256:" + "0" * 64}
 
         self.send(elsewhere)
         self.run_cli("connect", "station", "--provider-url",
