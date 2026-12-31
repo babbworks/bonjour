@@ -92,6 +92,21 @@ class BadReceipts(Base):
         self.assertEqual((code, len(out["sent"]), out["waiting"]), (1, 1, 1))
 
 
+    def test_capture_signs_nothing_citing_a_bad_digest(self):
+        self.run_cli("init")
+        for bad in (None, 7, "sha256:00"):
+            calls = []
+
+            def answer(path, body):
+                calls.append(path)
+                return {"status": "accepted", "act_digest": bad}
+
+            code, out = self.run_cli("questions", "capture", "Why?",
+                                     transport=answer)
+            self.assertEqual((out["status"], out["facets"], len(calls)),
+                             ("partial", [], 1), repr(bad))
+
+
 class Unreachable(Base):
     def test_everything_stays_waiting(self):
         self.run_cli("init")

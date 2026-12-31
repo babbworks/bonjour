@@ -431,6 +431,9 @@ def _capture(config, seed, agent, service, text, topic, sensitivity,
     if receipt.get("status") != "accepted":
         return result
     digest = receipt.get("act_digest")
+    if not send_mod.is_digest(digest):  # never sign the provider's junk
+        result["status"] = "partial"
+        return result
     for facet, value in facets.items():
         fact = {"kind": "act", "c": 74, "phase": "instant",
                 "stratum": "reported", "s": principal, "o": board,

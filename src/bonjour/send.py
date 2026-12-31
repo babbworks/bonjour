@@ -14,6 +14,10 @@ CREATE, SUPERSEDE, ATTEST = 2, 3, 10
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 
+def is_digest(value) -> bool:
+    return isinstance(value, str) and bool(DIGEST.fullmatch(value))
+
+
 def _act(event, register, board, principal, where):
     """(request key, bridge id, act), or None if a birth is not there yet."""
     short = event["key"].removeprefix("sha256:")[:40]
@@ -69,8 +73,7 @@ def send(register, board, principal, submit, unreachable, provider) -> dict:
         # The provider's word, which a later record will cite under our
         # signature: it must be a digest, and not one already used.
         digest = receipt.get("act_digest")
-        if (not isinstance(digest, str) or not DIGEST.fullmatch(digest)
-                or register.holds_act(digest, where)):
+        if not is_digest(digest) or register.holds_act(digest, where):
             problems.append(f"{event['key']}: the provider returned no "
                             "usable digest")
             continue
