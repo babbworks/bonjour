@@ -48,3 +48,22 @@ Writes run plan -> sign exact envelope -> call with identity, so the
 main act authenticates verified; facet acts stay label-only.
 Census: dispatch available, returns partial (long-text CAS),
 review partial (join single-return, list unmapped).
+
+## Ids
+
+`new`, `who`, `name` and `same` work offline, with no `init` or provider.
+
+```sh
+bonjour new person "Ann R"     # number, personal code and id
+bonjour new customer           # a name is optional
+bonjour who T0RXS-3R3VA        # or a number, or a name
+bonjour name K7-0002 "Unit 9"
+bonjour same K7-0001 K7-0003   # the first is the one used from now on
+bonjour send                   # sign and send what this board has not had
+```
+
+The register is `register.jsonl` and `device.json` in the state folder; back
+them up together. A code identifies a thing and does not prove who holds it.
+`tests/vectors/ids.json` holds the examples any other implementation must pass.
+The send tests need a Stream checkout: `STREAM_REPO=<path> python3 -m unittest
+discover -s tests`. A "same as" cannot yet be withdrawn.

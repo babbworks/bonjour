@@ -23,9 +23,12 @@ import urllib.request
 import uuid
 
 from . import identity as bi
+from . import ids
 from . import services as services_mod
 from . import keystore
 from . import names
+from . import register as register_mod
+from . import send as send_mod
 from . import viewer
 
 TOPICS = {
@@ -428,6 +431,9 @@ def _capture(config, seed, agent, service, text, topic, sensitivity,
     if receipt.get("status") != "accepted":
         return result
     digest = receipt.get("act_digest")
+    if not send_mod.is_digest(digest):  # never sign the provider's junk
+        result["status"] = "partial"
+        return result
     for facet, value in facets.items():
         fact = {"kind": "act", "c": 74, "phase": "instant",
                 "stratum": "reported", "s": principal, "o": board,
@@ -504,6 +510,43 @@ def _service_write(config, seed, agent, path, body, state):
                     "status": result.get("status"),
                     "at": int(time.time())})
     return result
+
+
+def _offline(args):
+    """new, who, name and same need no init, key or provider."""
+    reg = register_mod.Register(args.state)
+    now = int(time.time())
+    if args.command == "new":
+        return reg.new(args.kind, " ".join(args.words), now=now)
+    if args.command == "name":
+        return reg.name(args.ref, " ".join(args.words), now=now)
+    if args.command == "same":
+        return reg.same(args.keep, args.other, now=now)
+    return {"matches": reg.find(" ".join(args.words))}
+
+
+def _send(config, seed, agent, state, transport):
+    board = (config.get("scope_pin") or {}).get("board", "babb-work")
+    principal = agent or config["operator"]
+    facets = {"topic": "identity", "service": "registry",
+              "sensitivity": "private"}
+
+    def submit(key, bridge, act):
+        env = _sign(config, seed, agent, _envelope(
+            config, agent, board, "registry", bridge, facets, act, key))
+        receipt = post(config, "/api/writer/submit", {"envelope": env},
+                       transport)
+        if receipt.get("census"):
+            return {"status": "refused", "reason": receipt.get("error")}
+        return receipt
+
+    return send_mod.send(register_mod.Register(state),
+                         names.fold_name(board, "board"),
+                         names.fold_name(principal, "principal"),
+                         submit, BonjourError,
+                         config.get("provider_command")
+                         if config.get("provider_kind") == "subprocess"
+                         else config["provider_url"])
 
 
 _transport = [None]
@@ -605,6 +648,18 @@ def main(argv=None, transport=None):
     manifest_p = sub.add_parser("manifest")
     manifest_p.add_argument("action", choices=["sign", "verify"])
     manifest_p.add_argument("file", nargs="?")
+    new_p = sub.add_parser("new", help="make a thing; works offline")
+    new_p.add_argument("kind")
+    new_p.add_argument("words", nargs="*", metavar="name")
+    who_p = sub.add_parser("who", help="look up a number, code or name")
+    who_p.add_argument("words", nargs="+", metavar="ref")
+    name_p = sub.add_parser("name", help="name or rename a thing")
+    name_p.add_argument("ref")
+    name_p.add_argument("words", nargs="+", metavar="name")
+    same_p = sub.add_parser("same", help="say two entries are one thing")
+    same_p.add_argument("keep", help="the one used from now on")
+    same_p.add_argument("other")
+    sub.add_parser("send", help="send what is unsent to the board")
     args = parser.parse_args(argv)
     _transport[0] = transport
     try:
@@ -612,6 +667,8 @@ def main(argv=None, transport=None):
             result = init(args.state, operator=args.operator,
                           provider_url=args.provider_url,
                           provider_token=args.provider_token)
+        elif args.command in ("new", "who", "name", "same"):
+            result = _offline(args)
         else:
             config, seed = _load(args.state)
             board = (config.get("scope_pin") or {}).get("board",
@@ -892,6 +949,11 @@ def main(argv=None, transport=None):
                         path = f"/api/review/{args.action}"
                     result = _service_write(
                         config, seed, args.agent, path, body, args.state)
+            elif args.command == "send":
+                result = _send(config, seed, args.agent, args.state,
+                               transport)
+                print(json.dumps(result, indent=2))
+                return 1 if result["problems"] else 0
             elif args.command == "status":
                 result = post(config, "/api/writer/status",
                               {"board": board}, transport)
@@ -908,7 +970,7 @@ def main(argv=None, transport=None):
                 result = post(config, f"/api/{args.command}/read",
                               {"board": board,
                                "digest": args.digest or ""}, transport)
-    except BonjourError as exc:
+    except (BonjourError, ids.IdError, register_mod.RegisterError) as exc:
         print(json.dumps({"error": str(exc)}))
         return 1
     print(json.dumps(result, indent=2, default=str))
